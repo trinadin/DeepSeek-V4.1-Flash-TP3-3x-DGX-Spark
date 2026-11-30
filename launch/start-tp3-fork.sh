@@ -444,9 +444,12 @@ if [ "${DS41_PIN:-1}" = "1" ]; then
 fi
 
 # The coded expert-scales overlay (patches/ds41-w3/): five kernel files
-# copied over the b12x MoE shared-kernel dir — ~2.5 GiB/rank of
+# copied over the b12x MoE shared-kernel dir, plus the loader-side hook that
+# builds the coded scale plane those kernels read — ~2.5 GiB/rank of
 # weights-side memory back at stock-equivalent quality. DS41_W3=0 runs
-# the stock kernel files (fail-closed: the copy never happens).
+# the stock kernel files (fail-closed: the copy never happens). The hook is
+# on PYTHONPATH; without it the coded kernels read stock sfb and return
+# garbage (the v1.7–v1.15.0 five-file gap).
 if [ "${DS41_W3:-1}" = "1" ]; then
   _w3_dst=/usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x/moe/_shared/kernels
   for _wf in dynamic.py tiny_decode.py w4a8_phase1.py w4a8_phase2.py w3_coded_common.py; do
@@ -457,6 +460,13 @@ if [ "${DS41_W3:-1}" = "1" ]; then
     cp "/kit-w3/$_wf" "$_w3_dst/$_wf"
     echo "[ds41-fork] w3 overlay installed: $_wf"
   done
+  for _wf in w3_runtime.py ds41spec/coded_sfb.py ds41spec/coded_plane.py engine-hook/sitecustomize.py; do
+    if [ ! -f "/kit-w3/$_wf" ]; then
+      echo "[ds41-fork] DS41_W3=1 but /kit-w3/$_wf is ABSENT (loader-side hook incomplete)" >&2
+      exit 1
+    fi
+  done
+  echo "[ds41-fork] w3 loader-side hook present (coded-plane builder + sitecustomize)"
 fi
 # Spec decode flag, built here so the serve line never carries a
 # conditional. Empty-default expansion only — a brace-bearing default
@@ -783,6 +793,7 @@ run_args=(
   -e VLLM_DS41_ATTENTION_COMPUTE="${VLLM_DS41_ATTENTION_COMPUTE:-bf16}"
   -e DS41_PIN="${DS41_PIN:-1}"
   -e DS41_W3="${DS41_W3:-1}"
+  -e PYTHONPATH="/kit-w3/engine-hook:/kit-w3"
   -e DS41_MTPBUF2="${DS41_MTPBUF2:-1}"
   # the budget sweep (2026-11): the per-window L2-prefetch fill budgets. GB10's L2 is
   # 24 MB and one layer's live working set is the WO + FFN + NEXT windows

@@ -1008,6 +1008,20 @@ same gate asserts).
 
 ## Changelog
 
+- **2026-11 (v1.15.1 — the W3 kit gets its loader-side hook)** — one fix,
+  seen on v1.13.0: with the shipped `DS41_W3=1`, every
+  request returned garbage while `DS41_W3=0` was correct, and every boot gate
+  passed. The kit had the five kernel files but not the loader-side
+  code that builds the coded `[codes || bases]` scale plane: the coded paths
+  were decoding the stock sfb as coded. The recipe now ships **nine files**:
+  the five kernels plus `w3_runtime.py`, `ds41spec/coded_sfb.py`,
+  `ds41spec/coded_plane.py` and `engine-hook/sitecustomize.py`; the launcher
+  puts the hook on `PYTHONPATH`, refuses a partial kit, and the hook
+  self-checks the coded plane against the stock sfb for every expert. The
+  engine-identity expectations for `spec_decode` and
+  `max_num_batched_tokens` are updated to the shipped k=5/4096 profile
+  (they still read `None`/8192 from an older posture). `DS41_W3=0` remains
+  the stock fallback.
 - **2026-11 (v1.15.0 — the unused MTP hidden buffer is skipped)** — one
   new kit, `patches/ds41mtpbuf2/`, on by default (`DS41_MTPBUF2=1`).
   DSpark drafts from the target's auxiliary hidden states; the target-side
@@ -1125,7 +1139,8 @@ same gate asserts).
   the dial is a documented, one-line switch per traffic mix. The earlier
   pool-constrained k=3 note is superseded.
 - **2026-11 (v1.7.0 — the coded expert-scales kit)** — `patches/ds41-w3/`
-  ships (five kernel files, md5-pinned, ON by default): ~2.5 GiB/rank of
+  ships (five kernel files plus the loader-side hook since v1.15.1;
+  md5-pinned, ON by default): ~2.5 GiB/rank of
   weights-side memory back at stock-equivalent quality — the kit that
   moves the envelope-class receipts onto the shipped stack. The v1.6.0
   ceiling correction is superseded for the armed posture.

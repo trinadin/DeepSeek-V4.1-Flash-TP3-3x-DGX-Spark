@@ -176,15 +176,14 @@ the gate unnoticed.
 Run it after the engine is up — the in-container identity gate runs
 *before* it, and cannot see this.
 
-**Posture-scoped expectation.** The manifest's `spec_decode` entry was
-pinned at `None` on the no-spec posture it was measured on. On the
-default serving profile the engine prints its `SpeculativeConfig` in
-the same startup dump — read that line off a real serving boot and
-update `resolved_backends.expect.spec_decode` in
-`launch/tp3-kit/engine-identity.json` to it (the check interpolates the
-expected value into a value-bearing log marker, so a guessed string
-fails). Switching posture is a gated, recorded decision, like a fabric
-change.
+**Posture-scoped expectation.** The manifest's `spec_decode` entry is
+pinned at the shipped serving profile's `SpeculativeConfig(method='dspark',
+model='/model', num_spec_tokens=5)`, matching the engine's own startup-dump
+format; its `max_num_batched_tokens` entry is the shipped 4096. If you switch either
+posture, read the new startup line and update `resolved_backends.expect` in
+`launch/tp3-kit/engine-identity.json` (the check interpolates the expected
+value into a value-bearing log marker, so a guessed string fails). Switching
+posture is a gated, recorded decision, like a fabric change.
 
 ## 9. Long-prompt determinism (crosses the chunked-prefill boundary)
 
