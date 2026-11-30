@@ -18,7 +18,7 @@ Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
 The shipped **serving profile** is tuned to stay up and stay interactive
 under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 (~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
-4096 deep-prefill layer**, and FP8 attention internals — **~105 tok/s
+4096 deep-prefill layer**, the **MTP hidden-buffer skip**, and FP8 attention internals — **~105 tok/s
 single-stream counting-class (prose ~35–40)**, **~420 tok/s at 8 streams,
 ~470 at 16**, and **~1 s first token for a chat arriving beside any deep
 prefill** (carded 0.93–0.94 s). A cold
@@ -148,6 +148,7 @@ kit):
 | Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
 | Deep-prefill wall (cold ~350K, this hardware class) | **~110 s at the shipped 4096 layer** (the threshold-clipped admission price, +31–41 % over an unclipped fill — the documented trade for ~1 s arrivals); short-prefill rates mid-3K tok/s |
 | Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see *The prefill step budget is the memory lever*; the paired 4096 layer (with the coded expert-scales kit, the shipped default) held worst-moment available memory in a **~0.6–0.8 GiB band** across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
+| DSpark MTP hidden buffer | **160 MiB/rank less allocation** (4096 × 4 × 5120 × 2 B), source-exact; no speed claim — see *Speculative decode* and `patches/ds41mtpbuf2/` |
 | Arrival TTFT of a NEW short chat beside any deep prefill | **~1 s** (carded 0.93–0.94 s beside a 350K fill; without the threshold the arrival waits the whole prefill). A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
 | Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the shipped stack; no stall class at the depths measured) |
 | KV reservation / pool | **~4.8 GiB** → **~5.1M tokens (~4.8× at 1M)** at the shipped 4096 step budget — sized for headroom under load, not for the largest possible figure (see *The prefill step budget is the memory lever*) |
@@ -613,6 +614,7 @@ blocks: `--security-opt seccomp=unconfined`.
 | MoE backend | `B12X_MXFP4_MXFP8` (b12x, with the tiny-decode kill switch on) |
 | Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
 | Model runner / KV layout / CUDA graphs | V2 / BLHNC / FULL_AND_PIECEWISE |
+| DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 160 MiB/rank allocation; default on (`DS41_MTPBUF2=1`) |
 
 ## Configuration
 
@@ -649,6 +651,8 @@ MAX_NUM_BATCHED_TOKENS=4096        # the step budget — the MEMORY lever
                                    # (this section's pairing note + FIXLOG 27);
                                    # do NOT raise — 16384 OOM-killed both workers
                                    # in the compile phase (FIXLOG 9)
+DS41_MTPBUF2=1                     # skip the unused DSpark MTP hidden buffer
+                                   # (160 MiB/rank; patches/ds41mtpbuf2/)
 BLOCK_SIZE=256                     # the sparse-SWA backend's preferred size
 LIMIT_MM='{"image": 1024}'         # the natural ceiling — the context window is the only image limit (0 = text-only, the ViT tower stubs)
 
@@ -808,6 +812,13 @@ it:
   serialized prefill) is what keeps the aggregate ladder at its carded
   class (~420 at 8 streams, ~470 at 16 — the parallel form pays the
   mixed-batch cudagraph cost, FIXLOG 28).
+- **The unused MTP hidden buffer is not allocated.** DSpark drafts from the
+  target's auxiliary hidden states, so the target-side MTP hidden buffer —
+  `max_num_batched_tokens × hc_mult × hidden_size`, **160 MiB/rank** at the
+  shipped 4096-token budget — is never read. `patches/ds41mtpbuf2/` skips the
+  allocation and gives the model runner the collapsed-hidden-state fallback at
+  the three accessor sites (otherwise the start-up dummy run would slice
+  `None`). It is memory-only: no speed or quality change is claimed or expected.
 - **The adaptive verifier is burst-only on this hardware**: its
   workspace is elastic and pins idle free memory near ~1.5 GB at every
   pool size tried. Kernel-side draft levers moved 8-stream only a few
@@ -997,6 +1008,19 @@ same gate asserts).
 
 ## Changelog
 
+- **2026-11 (v1.15.0 — the unused MTP hidden buffer is skipped)** — one
+  new kit, `patches/ds41mtpbuf2/`, on by default (`DS41_MTPBUF2=1`).
+  DSpark drafts from the target's auxiliary hidden states; the target-side
+  MTP hidden buffer was still allocated for the inherited accessor and never
+  consumed. At the shipped 4096-token budget, `hc_mult=4` and
+  `hidden_size=5120`, that is 160 MiB/rank. The kit skips the allocation and
+  installs the collapsed-hidden-state fallback at the three model-runner
+  accessor sites (the upstream 0.34 `get_drafter_hidden_states` shape), so
+  the start-up dummy run and decode do not slice `None`. Memory-only: no
+  speed or quality change is claimed; the 160 MiB is source-exact, not a
+  cross-boot free-memory reading. `DS41_MTPBUF2=0` restores the stock
+  allocation and runner. `0`/`1` is the whole switch; the kit needs the
+  runner fallback, so `0` is the only safe way to run stock.
 - **2026-11 (v1.14.1 — the valve's exception is withdrawn)** —
   one change, undoing v1.14.0's. A node running that valve froze and
   was rebooted. Through an afternoon of long-prompt traffic its margin

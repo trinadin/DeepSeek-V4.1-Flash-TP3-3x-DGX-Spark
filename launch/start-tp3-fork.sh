@@ -182,7 +182,7 @@ NCCL_MAX_NCHANNELS="${NCCL_MAX_NCHANNELS:-8}"
 # b12x autotuner switch — DEFAULT OFF ("0"), measured and kept (an
 # A/B boot): defaults are prebuilt cubins (0 compilations, 0 measured),
 # engine time ~6.6 min vs ~12-15 tuned, decode 29.5 tok/s (at/above the
-# tuned 28.8-29.3 band), determinism/vision/relay PASS. The arena
+# tuned 28.8-29.3 band), determinism/vision/API PASS. The arena
 # self-budgets at HALF OF FREE MEMORY (_race_budget) and on these boxes the
 # broken MemAvailable means it never self-limits — it was the elastic
 # transient that kernel-OOM-killed early boots. Set "=1" to
@@ -210,6 +210,7 @@ VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STEPS="${VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STE
 B12X_AUTOTUNE="${B12X_AUTOTUNE:-0}"
 PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,garbage_collection_threshold:0.6}"
 KIT_DIR="$(cd "$(dirname "$0")/tp3-kit" && pwd)"
+MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41mtpbuf2" && pwd)}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -401,6 +402,28 @@ if [[ "${ROLE:-head}" == "worker" ]]; then
 else
   echo "[ds41-fork] head serving (TCPStore ${NODE_IP}:${DIST_MASTER_PORT:-25000})"
   HEADLESS_FLAG=""
+fi
+
+# The DSpark MTP hidden-buffer skip (patches/ds41mtpbuf2/): DSpark drafts
+# from the target's aux hidden states; the target-side MTP hidden buffer is
+# never consumed. The kit skips the allocation and gives the three model-runner
+# accessor sites the collapsed-hidden-state fallback, so the start-up dummy run
+# and decode do not slice None. Gated by DS41_MTPBUF2 (shipped default 1);
+# DS41_MTPBUF2=0 keeps the stock allocation and runner. 160 MiB/rank.
+if [ "${DS41_MTPBUF2:-1}" = "1" ]; then
+  if [ ! -f /kit-mtpbuf2/install.py ]; then
+    echo "[ds41-fork] DS41_MTPBUF2=1 but /kit-mtpbuf2/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-mtpbuf2/golden_test.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
+  python3 /kit-mtpbuf2/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --apply || exit 1
+  python3 /kit-mtpbuf2/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --verify --expect patched || exit 1
+  echo "[ds41-fork] DSpark MTP buffer skipped (160 MiB/rank) + fallback installed + pin verify PASS"
 fi
 
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
@@ -706,6 +729,7 @@ run_args=(
   -e NCCL_NET=IB -e NCCL_IB_DISABLE=0
   -v "${PIN_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41-pin" && pwd)}":/kit-pin:ro \
   -v "${W3_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41-w3" && pwd)}":/kit-w3:ro \
+  -v "${MTPBUF2_KIT_DIR}":/kit-mtpbuf2:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -759,12 +783,13 @@ run_args=(
   -e VLLM_DS41_ATTENTION_COMPUTE="${VLLM_DS41_ATTENTION_COMPUTE:-bf16}"
   -e DS41_PIN="${DS41_PIN:-1}"
   -e DS41_W3="${DS41_W3:-1}"
+  -e DS41_MTPBUF2="${DS41_MTPBUF2:-1}"
   # the budget sweep (2026-11): the per-window L2-prefetch fill budgets. GB10's L2 is
   # 24 MB and one layer's live working set is the WO + FFN + NEXT windows
   # together, so the shipped defaults (20+16+20 = 56 MB) stage 2.3x what the
   # cache can hold. These knobs are the recipe's way to size that working set;
-  # the defaults below are the values in force before this window, so the
-  # plumbing alone changes nothing.
+  # the defaults below are the pre-kit values, so the plumbing alone
+  # changes nothing.
   -e VLLM_DS41_L2_PREFETCH_WO_MB="${VLLM_DS41_L2_PREFETCH_WO_MB:-20}"
   -e VLLM_DS41_L2_PREFETCH_FFN_MB="${VLLM_DS41_L2_PREFETCH_FFN_MB:-16}"
   -e VLLM_DS41_L2_PREFETCH_NEXT_MB="${VLLM_DS41_L2_PREFETCH_NEXT_MB:-20}"
@@ -773,22 +798,22 @@ run_args=(
   # persisting-L2 set-aside. That set-aside is 0 by default, so the
   # protection the prefetcher asks for is inert. GB10's L2 is 24 MB and the
   # device allows an 18 MB set-aside; this knob sizes it. The default below
-  # is 0 = the driver limit untouched = the behaviour in force before this
-  # window, so the plumbing alone changes nothing. NOTE the env name is the
-  # GLM module's: the DS41 prefetcher reuses the GLM one.
+  # is 0 = the driver limit untouched = the pre-kit behaviour, so the
+  # plumbing alone changes nothing. NOTE the env name is the GLM module's:
+  # the DS41 prefetcher reuses the GLM one.
   -e VLLM_GLM53_L2_PREFETCH_PERSIST_MB="${VLLM_GLM53_L2_PREFETCH_PERSIST_MB:-12}"
   # the grid sweep (2026-11): the issuing-CTA count of the bulk-L2 fill. The GLM
   # module's default is 4 on GB10 (SM121) -- a value its own docstring records
-  # as "measured best" at TP4 with an EIGHT-ROW verifier. We are TP3 with one
-  # live token per step, so the knob is shape-sensitive and has never been set
-  # here. The default below is the value in force before this window, so the
-  # plumbing alone changes nothing. Read at import time by the module.
+  # as "measured best" at TP4 with an EIGHT-ROW verifier. This recipe is TP3 with one
+  # live token per step, so the knob is shape-sensitive and is not set by
+  # this recipe. The default below is the pre-kit value, so the plumbing
+  # alone changes nothing. Read at import time by the module.
   -e VLLM_L2_PREFETCH_GRID="${VLLM_L2_PREFETCH_GRID:-4}"
   # the LM-head kernel (2026-11): the backend the generic FlashInfer MXFP8 linear kernel
   # asks for. The stock hard-coded "cutlass" ran the LM head's M=1 GEMV at
   # ~41% of the HBM roofline; flashinfer's own b12x
   # "small-M decode tiles" kernel runs the identical math at ~87%
-  # and is BIT-IDENTICAL (bit-identical output across a bench sweep). LANDED:
+  # and is BIT-IDENTICAL (bit-identical output across a bench sweep). Adopted:
   # worth ~+6% single-stream, determinism gate
   # PASS. The default below is "auto"; set it to "cutlass" to restore the
   # stock kernel. The knob also gates the kit overlay that makes the argument
