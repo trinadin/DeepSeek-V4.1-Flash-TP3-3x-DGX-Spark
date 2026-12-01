@@ -93,7 +93,7 @@ time curl -s http://HEAD_IP:8600/v1/chat/completions \
   -d '{"model":"main","messages":[{"role":"user","content":"Write a detailed paragraph about ocean currents."}],"max_tokens":250,"temperature":0}' | \
   jq '.usage.completion_tokens'
 # expected: 250 tokens in a single-digit-second window. The shipped
-#           prose class is ~35-40 tok/s; the counting-class headline is
+#           prose class is ~35-44 tok/s; the counting-class headline is
 #           ~105. This is a smoke gate, not a throughput gate — do not
 #           compare a prose run with the counting-class number.
 ```

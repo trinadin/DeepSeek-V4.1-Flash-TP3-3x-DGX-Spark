@@ -3,17 +3,18 @@
 Current, honest caveats. None of these is a reason the lane is down; they are
 the things a reader should know before treating a number as a promise.
 
-## The public long-prefill and root-fix changes await their end-to-end card
+## The public long-prefill and root-fix changes are carded
 
-The **2048 threshold** and the **root fix** are shipped in `v1.17.0`. Their
-component evidence is recorded (the threshold's fill/arrival trade and the
-root fix's golden test), but this recipe's next boot is the full
-end-to-end card of the pair: deep-fill wall, arrival, c1/c4/c8/c12, quality,
-the abort repro, and one mixed prefill+decode step (the desk golden covers the
-pure-prefill path). Treat the numbers in the README's TL;DR as the
-component receipts until that card lands. The default remains 2048 because
-the trade is strictly better than 1024 for the stated posture; it is not
-waiting on a boot to be selectable.
+The **2048 threshold** and the **root fix** were shipped in `v1.17.0` and
+carded on the published stack in 2026-12: a fresh boot of the clean
+checkpoint measured the deep-fill wall, the arrival beside it, c1/c4/c8/c12
+prose decode, the quality battery, the abort repro, and the root fix's
+settle lines. The results are in
+[`BENCHMARKS.md`](BENCHMARKS.md#public-stack-card-2026-12); the headline
+numbers in the README are consistent with that boot. The c12 class is below
+c8 because the shipped `MAX_NUM_SEQS=8` queues four streams; that is a
+property of the shipped sequence cap, not a regression. The default remains
+2048: the trade is better than 1024 for the stated posture.
 
 ## The API server can grow on a long-lived lane
 

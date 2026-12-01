@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.17.0.** The recipe is one topology and one
+**This README describes v1.17.1.** The recipe is one topology and one
 serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
@@ -23,7 +23,7 @@ under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 (~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
 4096 deep-prefill layer** with a **2048 long-prefill threshold**, the
 **root-fix scheduler kit**, the **MTP hidden-buffer skip**, and FP8 attention
-internals — **~105 tok/s single-stream counting-class (prose ~35–40)**,
+internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
 **~420 tok/s at 8 streams, ~470 at 16**, **~89 s for a cold ~350K
 prefill**, and **~1.8 s first token for a chat arriving beside it**. A cold
 boot loads weights in **~32 s**. The carded **decode-throughput** rows are

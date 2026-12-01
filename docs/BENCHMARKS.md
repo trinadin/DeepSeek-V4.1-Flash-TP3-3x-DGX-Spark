@@ -1,6 +1,32 @@
 # Benchmarks and comparisons — ds41-flash-tp3
 
-All figures are single-boot point estimates on this hardware class. The reference posture is the shipped profile (see the README); transport-armed decode rows are noted in the table. The 2048-threshold and root-fix rows are component receipts until the next full card (see `KNOWN-ISSUES.md`).
+All figures are single-boot point estimates on this hardware class. The reference posture is the shipped profile (see the README); transport-armed decode rows are noted in the table. The 2048-threshold and root-fix rows now have a full public-stack card (2026-12), below.
+
+## Public-stack card (2026-12)
+
+One fresh boot of the **published v1.17.0 configuration** (clean checkpoint,
+DSpark k=5, `MAX_NUM_SEQS=8`, threshold 2048, root fix ON, MTP-buffer skip,
+engram host-hash, PYNCCL) on the three boxes. Instruments ran on the head
+(direct loopback SSE, greedy); the lane was quiet.
+
+| Metric | This boot |
+|---|---|
+| Prose decode, c1 | **43.56 tok/s** (10 reps, 40.82–47.20) |
+| Prose decode, c4 | **93.04 tok/s** (10 reps, 87.12–99.15) |
+| Prose decode, c8 | **136.50 tok/s** (5 reps, 132.77–140.30) |
+| Prose decode, c12 | **115.49 tok/s** (5 reps, 113.04–118.08); the shipped `MAX_NUM_SEQS=8` queues four streams, so c12 is below c8 by construction |
+| Deep fill, 350K nominal (~285K real tokens) | **80.3–80.8 s**, TTFT measured |
+| Arrival p50 beside that fill | **1.48 s** (six small chats; 1.45–1.69 s) |
+| Abort repro | **3/3 PASS**, short-chat TTFT **1.17–1.22 s** |
+| Quality battery | **14/14 PASS** (constrained capability + distribution profile) |
+| Root fix | install + `verify --expect patched` PASS (3/3 patched); abort-path and c12-queue settlements logged |
+
+The prose rows are the `prose-card` ruler (200 tokens, greedy, direct SSE);
+they are **not** the counting-class rows in the table below, and the c12 row
+is a queued class, not a second 8-stream reading. The fill figure is the
+probe's 350K **nominal** prompt (~285K real tokens by the probe's own
+calibration); the ~89 s value in the table below is the real-350K component
+receipt — do not compare the nominal and real figures directly.
 
 ## Served numbers
 
@@ -18,7 +44,7 @@ the "capacity overlay" below — DSpark k=5, one serialized prefill, the
 
 | Metric | Value |
 |---|---|
-| Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–40) — carded on the reference profile |
+| Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–44) — carded on the reference profile |
 | Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
 | Deep-prefill wall (cold ~350K, this hardware class) | **~89 s at the shipped 2048 threshold** (the admission price against an unclipped ~76 s fill); the 1024 alternative is ~110 s, the 0/unclipped point ~76 s with whole-fill arrivals; short-prefill rates mid-3K tok/s at 1024, higher at 2048 |
 | Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired 4096 layer (with the coded expert-scales kit, the shipped default) held worst-moment available memory in a **~0.6–0.8 GiB band** across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |

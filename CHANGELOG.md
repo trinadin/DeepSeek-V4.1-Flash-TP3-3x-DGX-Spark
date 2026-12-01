@@ -1,5 +1,10 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.17.1 — the public card lands)** — documentation-only patch:
+  the shipped v1.17.0 configuration was booted on the three boxes and carded
+  (c1/c4/c8/c12 prose, deep-fill wall, arrival, abort repro, quality). No
+  setting changed. The card is in `docs/BENCHMARKS.md`; `docs/KNOWN-ISSUES.md`
+  no longer calls the 2048/root-fix numbers component receipts.
 - **2026-11 (v1.17.0 — one posture, chosen and made operable)** — the
   shipped long-prefill threshold moves from 1024 to **2048**: a cold ~350K
   fill falls from ~110 s to **~89 s**, arrivals land at **~1.8 s**
