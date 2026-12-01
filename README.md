@@ -12,6 +12,9 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
+**This README describes v1.16.0.** The recipe is one topology and one
+serving posture, not a family of configurations.
+
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
 196B engram conditional-memory block) tensor-parallel across three DGX
 Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
@@ -22,23 +25,39 @@ under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 single-stream counting-class (prose ~35–40)**, **~420 tok/s at 8 streams,
 ~470 at 16**, and **~1 s first token for a chat arriving beside any deep
 prefill** (carded 0.93–0.94 s). A cold
-boot loads weights in **~32 s**. Every figure is carded on the shipped
-configuration itself (FIXLOG 27 for the memory pairing: cap
-`MAX_NUM_BATCHED_TOKENS`, not the chunk, and the concurrent cold-prefill
-transient halves while the solo speed stays).
+boot loads weights in **~32 s**. The carded **decode-throughput** rows are
+measured on the reference configuration — the shipped profile **with the
+optional one-shot transport armed** — not on a stock PYNCCL boot; *Transport*
+gives those deltas. Memory, deep-prefill and arrival rows are not
+transport-sensitive (sparknet leaves prefill-sized collectives on NCCL). (FIXLOG
+27 for the memory pairing: cap `MAX_NUM_BATCHED_TOKENS`, not the chunk, and
+the concurrent cold-prefill transient halves while the solo speed stays.)
+
+**What this recipe is — and is not.** It is a single-lane, single-model
+serving recipe (one or more aliases) for three GB10 Sparks on one cable per RoCE pair. It is not
+an HA deployment, a multi-tenant service, or a general-purpose batch
+engine: `start` recreates the container, the image fork is pinned per
+digest and must be re-audited on any change, and there is no built-in
+authentication or TLS (put an authenticating proxy in front before exposing
+it beyond the management LAN — see *Operations*). The 4096-token step is a
+measured ceiling on this scheduler, not a starting point; the numbers are
+single-boot point estimates on this hardware class, and vision counting
+drifts at large batch sizes.
 
 (b12x is the kernel lineage of these images — it prefixes their env vars,
 the MoE backend and the loader; "the b12x fork" below means this image
 family.)
 
-**Contents** — Quick start · Served numbers · The host memory floor and its
-valve · The prefill step budget (the memory lever) · The decode-step stack ·
-Transport · The six walls · Stack · Configuration · Re-audit triggers ·
-Hardware · Engram · Vision · Speculative decode · Comparison · Upstream's
-3-node recipe · Credits · License
+**Contents** — Quick start · Operations · Served numbers · The host memory
+floor and its valve · The prefill step budget (the memory lever) · The
+decode-step stack · Transport · The six walls · Stack · Configuration ·
+Re-audit triggers · Hardware · Engram · Vision · Speculative decode ·
+Alternate weights · Comparison · Upstream's 3-node recipe · Credits ·
+Changelog · License
 
 **A published vLLM TP3 recipe on a publicly available image — three
-commands to a serving lane, with acceptance gates.** The project that
+commands to a serving lane once the boxes are staged, with acceptance
+gates.** The project that
 publishes the image also ships its own
 `recipes/3x-spark-cluster/deepseek-v4.1-flash.yaml` for their cluster
 runner; the side-by-side is in **Upstream's own 3-node recipe** below, and
@@ -52,9 +71,16 @@ Prerequisites:
 
 - three DGX Sparks wired as a full CX-7 RoCE triangle (three cables, one
   per pair, MTU 9000) plus a management LAN
-- the ~510 GB checkpoint staged on every box
+- the ~510 GB checkpoint staged on every box — **~475 GiB total**: ~286 GiB
+  of weight shards plus two ~95 GiB engram shards; each rank holds its ~95 GiB
+  weight shard and reads its ~63 GiB engram share (the per-node table is in
+  *Hardware*)
 - the digest-pinned image staged on every box
-- Docker with GPU support on every box
+- Docker with GPU support and passwordless `sudo` for the page-cache drop on
+  every box; key-based SSH between the three boxes (the wrapper uses
+  `BatchMode=yes`); `hf` with network access for the one-time checkpoint pull
+- roughly 1 TB free on the checkpoint filesystem for the checkpoint plus the
+  b12x compile cache; the alternate-weights route needs another ~160 GiB
 
 ## Quick start
 
@@ -86,26 +112,30 @@ Then, from any box that can SSH the other two:
 
 ```sh
 ./launch/ds41-flash-tp3-up preflight    # image digest + content, checkpoint, fabric
-./launch/ds41-flash-tp3-up stage-env     # copies cluster.env + launcher + tp3-kit
+./launch/ds41-flash-tp3-up stage-env     # copies cluster.env, launcher, tp3-kit and every patch kit
 # no passwordless sudo? on EVERY box, before start: sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
 ./launch/ds41-flash-tp3-up start --yes   # head first, then workers; API on :8600
+./launch/ds41-flash-tp3-up health        # 200 = serving
 ```
 
 `preflight` is read-only (never pulls) and checks, per box, the image's
 manifest digest, the sha256 of its RootFS layer list, and the checkpoint
 directory. `stage-env` copies `config/cluster.env`,
-`launch/start-tp3-fork.sh` and the `launch/tp3-kit/` gate into
-`~/ds41-flash-tp3/` on every box. The kit is the in-container
+`launch/start-tp3-fork.sh`, the `launch/tp3-kit/` gate and every
+`patches/` kit into `~/ds41-flash-tp3/` on every box. The kit is the in-container
 engine-identity gate: the image is patched at runtime by the bootstrap, so
 the manifest digest alone cannot prove what executes — the gate asserts
 the build stamp and the hashes of the engine-critical files before the
 engine starts. A newer upstream nightly fails that gate until re-audited;
 that is the intended adoption gate.
 
-Two files are the load-bearing part and worth reading before you run
+Two files are the load-bearing contract and worth reading before you run
 anything: `launch/start-tp3-fork.sh` (what boots a box) and
 `launch/tp3-kit/engine-identity.json` (what the boot is allowed to
-execute).
+execute). The patch kits under `patches/` are the rest of the contract:
+`ds41-pin`, `ds41-w3`, `ds41mtpbuf2` and `engram-host-hash` are installed
+by the bootstrap; `ds41mhc-tile` is an optional, manual kit (not wired at
+the shipped 4096 step).
 
 **First request** (the full acceptance suite is `docs/VALIDATION.md`):
 
@@ -116,6 +146,13 @@ curl http://HEAD_IP:8600/v1/chat/completions \
 ```
 
 Expect HTTP 200, a short completion, `finish_reason: "stop"`.
+
+**Network exposure.** The engine binds `:8600` under `--network host` with
+**no API key and no TLS**; the quick-start `curl` is a management-LAN call.
+Put an authenticating reverse proxy in front before exposing it further,
+and keep the workers' `TCPStore` port on the trusted network. The full
+day-two runbook — logs, stop/start, security, rollback and triage — is
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 **Reading the container command without starting it:** `PRINT_CMD=1`
 prints the `docker run` command the boot would run, one argument per line
@@ -133,29 +170,56 @@ container — a knob that is read but never forwarded shows up as the
 engine's default where you expected your value, a defect class this
 recipe has already been bitten by (FIXLOG).
 
+## Operations
+
+The day-two runbook is [`docs/OPERATIONS.md`](docs/OPERATIONS.md). The short
+version:
+
+```sh
+./launch/ds41-flash-tp3-up health    # 200 on :8600
+./launch/ds41-flash-tp3-up stop      # remove the container on all three boxes
+./launch/ds41-flash-tp3-up start --yes
+```
+
+`start` drops the page cache and **removes any existing container** before
+creating a fresh one. The bootstrap applies its post-gate kits inside that
+container; `docker restart` is therefore not a fresh boot and can fail the
+engine-identity gate. Boot logs are `/tmp/ds41-boot-{head,w1,w2}.log`; the
+per-box probe verdict is `/tmp/ds41-boot-probe.txt` (`BOOT RESULT`,
+`HEADROOM GATE`). Run [`docs/VALIDATION.md`](docs/VALIDATION.md) after every
+boot; gates 6–8 run on the head, in `~/ds41-flash-tp3/`; gate 11 needs Docker
+and the container log on the head, with no staged path.
+
 ## Served numbers
 
-One profile (gmu 0.85, 1M context, kernel autotune off, engram on NVMe).
+One **reference** profile (gmu 0.85, 1M context, kernel autotune off, engram
+on NVMe, host-hash kit installed). **Transport posture:** the
+decode-throughput rows (single-stream and 4/8/16 aggregate) are carded with
+the optional one-shot transport armed; the deep-prefill and arrival rows are
+not. A stock quick-start boot
+runs PYNCCL and lands roughly the documented deltas lower — ~5% single-stream
+and ~12–15% on the two-stream aggregate (see *Transport*).
 
 **The serving profile** (~4.8 GiB KV with the KV-accounting overlay —
 the "capacity overlay" below — DSpark k=5, one serialized prefill, the
-interactive-admission threshold, `MAX_NUM_SEQS=8 or 16`, the host-hash
-kit):
+interactive-admission threshold, `MAX_NUM_SEQS=8` shipped / 16 optional):
 
 | Metric | Value |
 |---|---|
-| Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–40) — carded on the shipped stack |
+| Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–40) — carded on the reference profile |
 | Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
-| Deep-prefill wall (cold ~350K, this hardware class) | **~110 s at the shipped 4096 layer** (the threshold-clipped admission price, +31–41 % over an unclipped fill — the documented trade for ~1 s arrivals); short-prefill rates mid-3K tok/s |
+| Deep-prefill wall (cold ~350K, this hardware class) | **~110 s at the shipped 4096 layer** (the threshold-clipped admission price, +31–41 % over an unclipped fill — the documented trade for ~1 s arrivals); short-prefill rates mid-3K tok/s with the clip, ~mid-4K unclipped |
 | Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see *The prefill step budget is the memory lever*; the paired 4096 layer (with the coded expert-scales kit, the shipped default) held worst-moment available memory in a **~0.6–0.8 GiB band** across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
 | DSpark MTP hidden buffer | **160 MiB/rank less allocation** (4096 × 4 × 5120 × 2 B), source-exact; no speed claim — see *Speculative decode* and `patches/ds41mtpbuf2/` |
-| Arrival TTFT of a NEW short chat beside any deep prefill | **~1 s** (carded 0.93–0.94 s beside a 350K fill; without the threshold the arrival waits the whole prefill). A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
-| Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the shipped stack; no stall class at the depths measured) |
-| KV reservation / pool | **~4.8 GiB** → **~5.1M tokens (~4.8× at 1M)** at the shipped 4096 step budget — sized for headroom under load, not for the largest possible figure (see *The prefill step budget is the memory lever*) |
-| Engram drain-sync | deleted by the host-hash kit: ~8% → **~2%** of worker wall-time |
+| Arrival TTFT of a NEW short chat beside any deep prefill | **~1 s** with the shipped threshold (carded 0.93–0.94 s beside a 350K fill); without the threshold a chat arriving beside a deep prefill waits the whole fill. A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
+| Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the reference profile; no stall class at the depths measured) |
+| KV reservation / pool | **~4.8 GiB** → **~5.1M tokens (~4.9× at 1M)** at the shipped 4096 step budget — sized for headroom under load, not for the largest possible figure (see *The prefill step budget is the memory lever*) |
+| Engram drain-sync | deleted by the **launcher-installed** host-hash kit: ~8% → **~2%** of worker wall-time |
 | Quality | clean across the acceptance gates (FIXLOG 21/22) |
 
-(Figures are single-boot point estimates; boot-to-boot variance a few percent. The
+(Figures are single-boot point estimates; boot-to-boot variance a few percent.
+`MAX_NUM_SEQS=16` extends the aggregate ladder but costs fill-time headroom;
+it is not the shipped default. The
 **capacity overlay** is a two-file patch the bootstrap installs before the
 boot gate: stock KV accounting charges every request the worst-case span
 of all its sliding-window groups; the overlay charges each request its
@@ -164,8 +228,9 @@ reservation reports a larger pool. FIXLOG failure mode 15.)
 
 ## The host memory floor: `vm.min_free_kbytes`
 
-On unified memory the model's ~95 GiB is device memory: it is not counted
-in any process, cannot be reclaimed and cannot be swapped. Everything else
+On unified memory the model's ~95 GiB **per rank** (its TP shard) is device
+memory: it is not counted in any process, cannot be reclaimed and cannot be
+swapped. Everything else
 on the box (the engine's own host-side state, the container runtime, sshd,
 systemd) shares what is left — a dozen GiB or so on this hardware, nearly
 all of it in use once the engine is warm. **`vm.min_free_kbytes` fences off
@@ -279,9 +344,17 @@ as 1 GiB did on the head above. `pages free` sitting close to `min` is not
 by itself that sign, since it happens at any setting once the cache is
 full. Every available-memory figure elsewhere in this recipe was read with
 the reserve at 1 GiB. The reserve is read with `sysctl vm.min_free_kbytes`
-and lowered live with `sudo sysctl -w vm.min_free_kbytes=262144`; it does
-not survive a reboot unless a file under `/etc/sysctl.d/` also sets it,
-and when two do, the later file name wins. Raising it again is one command
+and lowered live with `sudo sysctl -w vm.min_free_kbytes=262144`. **Make it
+survive a reboot** on every box (the valve's floor assumes this reserve):
+
+```sh
+echo 'vm.min_free_kbytes=262144' | sudo tee /etc/sysctl.d/60-ds41-min-free.conf
+sudo sysctl --system
+```
+
+Without the file the live setting reverts on the next boot and the valve
+runs against a 1 GiB reserve. When two files set it, the later file name
+wins. Raising it again is one command
 too, but do that with the lane idle: a higher reserve fences off memory
 that a loaded node is already using. The 1 GiB the nodes this was measured
 on ran with was not a kernel default — the kernel's own default on this
@@ -443,18 +516,18 @@ you made one (`~/.config/systemd/user/mem-floor-valve.service.d/`) and
 `sudo loginctl disable-linger "$USER"`, and remove the sudoers rule
 (`/etc/sudoers.d/ds41-vm-drop-caches`) and the helper
 (`/usr/local/sbin/vm-drop-caches`). The desk test needs no box and no
-privileges — `bash tools/test-mem-floor-valve.sh` — and is safe to run on a
-serving node.
+privileges (it does need `perl`) — `bash tools/test-mem-floor-valve.sh` — and
+is safe to run on a serving node.
 
 ## The prefill step budget is the memory lever
 
 The knob that controls the prefill **memory** transient is not the chunk
 size — it is `MAX_NUM_BATCHED_TOKENS`, the scheduler's per-step token
 budget. The engine fills that budget with whatever prefills are runnable:
-two 4096-token chunks and four 2048-token chunks build the **same
-8192-token step workspace** (a ~1–1.5 GiB class draw on host available
-memory on this hardware, transient, in the first seconds of concurrent
-cold prefills). Lowering the KV reservation does not touch it; on a
+two 4096-token chunks build the **same 8192-token step workspace** as four
+2048-token chunks — that is the fallback budget; the shipped 4096 cap uses
+half of it (a ~1–1.5 GiB class draw on host available memory at the 8192
+fallback, transient, in the first seconds of concurrent cold prefills). Lowering the KV reservation does not touch it; on a
 loaded box, that transient is what reaches kernel-OOM territory (FIXLOG
 27).
 
@@ -533,9 +606,9 @@ the gate asserts the engaged transport so the fallback is never silent
 `tp3-kit/sparknet/` ships an **optional layer** (per-peer-HCA-map
 one-shot transport, Apache-2.0 wiring, fenced-NCCL build recipe)
 measured at **~+5% single-stream and +12–15% two-stream aggregate**, no
-memory cost. **Every performance number in this README was measured with
-the layer armed**; a stock boot runs the `PYNCCL` path and lands roughly
-those deltas subtracted. The launcher refuses a half-armed boot. See
+memory cost. **The decode-throughput rows of the served-numbers table were
+measured with the layer armed**; a stock boot runs the `PYNCCL` path and
+lands roughly those deltas subtracted. The launcher refuses a half-armed boot. See
 `launch/tp3-kit/sparknet/README.md` — including its GID-index trap
 (`SPARKNET_ROCE_GID_INDEX=2` on boxes whose firmware carries the IPv4
 GID at index 2 only) and the NCCL send-path fence patch it builds at
@@ -562,9 +635,9 @@ NCCL_MAX_NCHANNELS=8
 ### 2. Engram tables stage ~31 GiB per rank in host memory
 
 The 196B-parameter engram block ships two ~94.5 GiB table shards (~189
-GiB; each rank reads its ~63 GiB share from local NVMe). Without explicit
-configuration the loader stages ~31 GiB of rows into host memory beside
-the 95 GiB of weights. The single setting that makes V4.1 bootable at TP3
+GiB **per node**; each rank reads its ~63 GiB share from local NVMe).
+Without explicit configuration the loader stages ~31 GiB of rows into host
+memory beside the ~95 GiB weight shard. The single setting that makes V4.1 bootable at TP3
 on this hardware:
 
 ```sh
@@ -609,16 +682,22 @@ blocks: `--security-opt seccomp=unconfined`.
 | Component | Pin |
 |---|---|
 | Image | `eugr/spark-vllm-b12x:nightly-20261015` (digest `sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595`) |
-| Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (~510 GB) |
-| vLLM | v0.1.dev21830+g8244d1c44 (fork build) |
+| Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (~510 GB / ~475 GiB total: ~286 GiB weight shards + ~189 GiB engram tables; each rank loads ~95 GiB of weights) |
+| vLLM | `v0.1.dev21830+g8244d1c44.d20261015` (fork build) |
 | MoE backend | `B12X_MXFP4_MXFP8` (b12x, with the tiny-decode kill switch on) |
 | Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
 | Model runner / KV layout / CUDA graphs | V2 / BLHNC / FULL_AND_PIECEWISE |
 | DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 160 MiB/rank allocation; default on (`DS41_MTPBUF2=1`) |
+| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41mtpbuf2`, `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
+| Optional, not wired | `sparknet` one-shot transport (off by default; see *Transport*); `ds41mhc-tile` (manual; the shipped 4096 step already selects the vendor tile) |
 
 ## Configuration
 
-`config/cluster.env` is the launch environment. The load-bearing knobs:
+`config/cluster.env` is the exhaustive launch environment. Below are the
+shipped values a reader is most likely to touch; every other value in the
+file is either plumbing or a documented fallback. The bootstrap installs
+the four runtime kits and the capacity overlay; it does not install the
+optional mHC tile.
 
 ```sh
 # Cluster (EDIT THESE)
@@ -653,6 +732,16 @@ MAX_NUM_BATCHED_TOKENS=4096        # the step budget — the MEMORY lever
                                    # in the compile phase (FIXLOG 9)
 DS41_MTPBUF2=1                     # skip the unused DSpark MTP hidden buffer
                                    # (160 MiB/rank; patches/ds41mtpbuf2/)
+DS41_W3=1                          # coded expert scales + loader hook
+                                   # (patches/ds41-w3/); 0 = stock kernels
+DS41_PIN=1                         # session-prefix pin (patches/ds41-pin/);
+                                   # 0 = stock recycling
+DS41_ENGRAM_HOST_HASH=1            # host-side engram hash; the launcher
+                                   # installs patches/engram-host-hash/ after
+                                   # the boot gate; 0 = stock GPU hash path
+DS41_ENGRAM_HOST_HASH_STRICT=1     # first-boot self-check mismatch fails loud
+VLLM_MXFP8_LINEAR_BACKEND=auto     # b12x LM-head kernel; cutlass = stock
+VLLM_DS41_ATTENTION_COMPUTE=auto   # every carded figure uses auto
 BLOCK_SIZE=256                     # the sparse-SWA backend's preferred size
 LIMIT_MM='{"image": 1024}'         # the natural ceiling — the context window is the only image limit (0 = text-only, the ViT tower stubs)
 
@@ -666,13 +755,15 @@ NCCL_BUFFSIZE=1048576; NCCL_LL128_BUFFSIZE=262144
 NCCL_PROTO="^LL128"; NCCL_MAX_NCHANNELS=8
 
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,garbage_collection_threshold:0.6
-                                                   # ~1.9 GB headroom (FIXLOG 8)
+                                                   # ~1.9 GB at the then-shipped
+                                                   # 5 GB posture (historical
+                                                   # measurement; FIXLOG 8)
 TOOL_CALL_PARSER=deepseek_v41; REASONING_PARSER=deepseek_v41
 ```
 
 The 2048 conservative form is a commented block in the same file —
 switch blocks whole, never line by line. A historical no-spec capacity form (5 GB KV, parallel prefills)
-and its receipts are recorded in FIXLOG 20–22; on the current stack the
+and its records are in FIXLOG 20–22; on the current stack the
 serving profile's pool is within ~5% of it, so it is no longer shipped as
 a profile.
 
@@ -684,7 +775,7 @@ the requested value from the container's environment, the logged LCM, and
 the metric label.
 
 **Concurrency figures are pool depth**, not simultaneous streams:
-`MAX_NUM_SEQS` caps live sequences; the ~4.8× figure describes how
+`MAX_NUM_SEQS` caps live sequences; the ~4.9× figure describes how
 many full-length requests fit the pool.
 
 Three settings that matter as much are not in this file, because they
@@ -721,14 +812,16 @@ MTU 9000) plus a management LAN.
 
 Per-node memory budget:
 
-| Component | Size |
+| Component | Size (per node) |
 |---|---|
-| Model weights | 95.4 GiB |
-| KV cache | ~4.8 GB (≈4.5 GiB) |
+| Model weights (this rank's TP shard) | 95.4 GiB |
+| DSpark drafter | ~3 GiB |
+| KV cache | ~4.8 GiB reservation |
 | NCCL buffers (capped) | 0.14 GiB |
 | CUDA context + framework | ~4 GiB |
 | Compile/CUDA-graph arenas | ~2 GiB |
 | Host OS + daemons | ~8 GiB |
+| Unallocated remainder (page cache + headroom) | ~4.4 GiB |
 
 This table is arithmetic, not a measurement — once the weights are
 resident, the measured free memory on a loaded box can sit far below it
@@ -746,7 +839,7 @@ prefill step budget — see its section.
 
 ## Engram on NVMe
 
-The two ~94.5 GiB engram table shards stay on each node's local NVMe and
+The two ~94.5 GiB engram table shards (189 GiB per node) stay on each node's local NVMe and
 are read on demand (`table_memory:disk`) — the same posture as upstream's
 own three-node recipe. Auto-prefetch is arithmetically unavailable for
 this checkpoint: the engine's precondition is that the checkpoint fits
@@ -761,8 +854,9 @@ One cost of disk tables is addressed by the shipped kit at
 under memory pressure). The kit computes the same 24 row-ids per token on
 the host — bit-identical to the engine's own reference oracle by
 construction — and stages them straight into the pinned buffers (share
-drops to ~2%), guarded by a per-boot self-check that falls back to the
-native path on any mismatch.
+drops to ~2%), guarded by a per-boot self-check. The shipped posture sets
+`DS41_ENGRAM_HOST_HASH_STRICT=1`, so a mismatch fails the boot loudly; set it
+to 0 to fall back to the native path instead.
 
 ## Vision: built in, one flag
 
@@ -853,7 +947,9 @@ aggregate across concurrent streams; bands, not single-point claims):
 | k=5 (shipped) | baseline | baseline | baseline |
 | k=7 | ~−15 % | ~−15 % | ~+15 % |
 
-The k=3 row's properties worth knowing before switching:
+The depth ladder below was measured before the one-shot transport layer;
+read it as **ratios**, not as absolute levels. The k=3 row's properties worth
+knowing before switching:
 
 - **Outputs are unchanged by construction**: greedy decoding with
   block-rejection acceptance reproduces byte-identical text across
@@ -914,7 +1010,7 @@ its own bootstrap noise) with the pool unchanged to the token.
 
 **The delta splice: the edited tensors only (~1.2 GiB instead of
 ~160 GiB).** For the build validated here, the edit is small at the tensor
-level — **at most 92 of the model's 96,085 tensors**: the refusal
+level — **up to 108 manifest candidates (92 actually edited) of the model's 96,085 tensors**: the refusal
 direction projected out of two projections (the attention output projection
 and the shared-expert down projection) across 23 layers. One layer's tensors
 per shard *file*, so the edit sits across 23 of the 48 files — which is why
@@ -938,12 +1034,17 @@ the shard route costs ~160 GiB. `tools/splice-delta.py` takes the other route:
 ```sh
 python3 tools/splice-delta.py --base-dir /path/to/deepseek-v4.1-flash-1017 \
     --manifest tools/abliterated-delta-moonmath.json
-# -> a sibling directory, bit-for-bit the publisher's build
+# -> a sibling directory: all 48 shards and the four metadata files
+#    bit-for-bit the publisher's build, plus _SPLICE_SOURCE.json; any
+#    other published file is absent. If a metadata file's build digest
+#    differs from the base, the tool refuses and tells you to copy it by hand.
 ```
 
 Roughly a hundred times less download than the shard route, at the cost of
 ~160 GiB of local disk for the rebuilt shards and a few minutes of local
-copying. The result is the same checkpoint either way — serve it exactly as
+copying. The tool's desk test — `bash tools/test_splice_delta.py`, synthetic
+shards and no network — covers the five properties above (the same proof
+the "fails closed" claim rests on). The result is the same checkpoint either way — serve it exactly as
 described above.
 
 The validated build referenced above is
@@ -997,7 +1098,7 @@ same gate asserts).
 
 ## Credits
 
-- The eugr/spark-vllm-docker project — the b12x images and the
+- The eugr/spark-vllm-b12x project (the spark-vllm-docker lineage) — the b12x images and the
   GB10-optimized kernels this recipe runs on
 - DeepSeek — the model
 - The MiaAI-Lab recipe — the NCCL buffer-cap fix (their documented
@@ -1008,12 +1109,22 @@ same gate asserts).
 
 ## Changelog
 
+- **2026-11 (v1.16.0 — the read-through)** — a full recipe audit. The
+  engram host-hash kit is now installed by the bootstrap (it had been
+  advertised as part of the profile while the launcher only forwarded its
+  env var); the performance table states its transport posture (the figures
+  use the optional one-shot layer; the stock path is PYNCCL); the config's
+  duplicate/dead defaults are collapsed to one canonical 4096 pair; the
+  stage step copies every patch kit; the mHC tile is labelled optional and
+  unwired; and the operations, security, stop/restart and rollback gaps are
+  closed in `docs/OPERATIONS.md`. FIXLOG 42–43 record the two substantive
+  misses.
 - **2026-11 (v1.15.1 — the W3 kit gets its loader-side hook)** — one fix,
   seen on v1.13.0: with the shipped `DS41_W3=1`, every
   request returned garbage while `DS41_W3=0` was correct, and every boot gate
   passed. The kit had the five kernel files but not the loader-side
   code that builds the coded `[codes || bases]` scale plane: the coded paths
-  were decoding the stock sfb as coded. The recipe now ships **nine files**:
+  were decoding the stock sfb as coded. The recipe now ships **nine code files**:
   the five kernels plus `w3_runtime.py`, `ds41spec/coded_sfb.py`,
   `ds41spec/coded_plane.py` and `engine-hook/sitecustomize.py`; the launcher
   puts the hook on `PYTHONPATH`, refuses a partial kit, and the hook
@@ -1169,7 +1280,7 @@ same gate asserts).
   for decode-beside-prefill).
 - **2026-11 (single profile)** — the no-spec capacity alternative
   removed: its historical raison d'être (the drafter costing half the
-  pool) closed when the serving profile reached ~4.85M tokens; its
+  pool) closed when the serving profile reached ~4.85M tokens at the 8192 fallback (the shipped 4096 pool reads ~5.1M); its
   receipts and the KV ceiling ladder stay in FIXLOG 20–22.
 - **2026-11 (memory pass)** — the prefill step budget identified as the
   memory lever (FIXLOG 27); the optional 4096 layer ships in its
@@ -1178,7 +1289,7 @@ same gate asserts).
   admission threshold + the host-hash kit) promoted to the shipped
   default; decode-under-prefill share 0.2; the capacity overlay + 5 GB
   KV at 1M; the b12x loader default; the optional one-shot transport;
-  the mHC tile patch (`patches/ds41mhc-tile/`).
+  the mHC tile patch (`patches/ds41mhc-tile/`, optional/manual — not wired at the shipped 4096 step).
 - **2026-10** — first publication: the TP3 bring-up, the six walls, and
   the acceptance-gate suite.
 
@@ -1186,4 +1297,5 @@ same gate asserts).
 
 MIT for the files original to this repository. The files under
 `launch/tp3-kit/overlay/` are modified copies of Apache-2.0 vLLM sources
-and remain Apache-2.0; the MIT grant does not cover them.
+and remain Apache-2.0; the Apache-2.0 text ships at
+`launch/tp3-kit/overlay/LICENSE`, and the MIT grant does not cover them.

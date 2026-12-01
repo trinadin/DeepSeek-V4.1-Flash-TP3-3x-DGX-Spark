@@ -11,18 +11,20 @@ THE FINDING (verified directly from the live image):
   `_projection_default_config` ships a decode-shaped fallback for every
   hidden-5120 token count except exactly 4096:
 
-      hidden != 4096 and tokens >= 4096  -> M32 N8  K256 stages1 ks1
+      hidden != 5_120 and tokens >= 4096  -> M32 N8  K256 stages1 ks1
       everything else                    -> M16 N8  K256 stages1 ks1
-      hidden == 4096  and tokens == 4096 -> M64 N24 K64  stages2 ks4   (tuned)
+      hidden == 5_120  and tokens == 4_096 -> M64 N24 K64  stages2 ks4   (tuned)
 
-  The lane's mHC plan capacity is `max_num_batched_tokens` = 8192
-  (`B12xWorkload.max_tokens`; `_plan_for` falls back to the largest prepared
-  capacity for every smaller M), so the 2048-token prefill steps run the
-  M32/N8/K256/stages1 kernel: three N tiles over 24 mixes, one TMA stage,
-  and `projection_k_splits=1`. The engine's own efficiency predicates REJECT
+  The lane's mHC plan capacity is `max_num_batched_tokens` (8192 in the
+  commented fallback, 4096 shipped; `_plan_for` falls back to the largest
+  prepared capacity for every smaller M). In the 8192 fallback the
+  2048-token prefill steps run the M32/N8/K256/stages1 kernel: three N tiles
+  over 24 mixes, one TMA stage, and `projection_k_splits=1`. At the shipped
+  4096 capacity the vendor's 4096 branch is already selected, so the patch
+  is inert there. The engine's own efficiency predicates REJECT
   that geometry (`prefill_column_tiles` requires tile_n >= 24 at
   max_tokens >= 2048; the tokens<2048 rows also fail `prefill_warp_layout`).
-  The shipped default is a config the tuner itself would filter out.
+  The fallback default is a config the tuner itself would filter out.
 
 THE CHANGE: promote the vendor's own measured 4096-token geometry to every
 hidden-5120 prefill plan (tokens >= 2048). One line:

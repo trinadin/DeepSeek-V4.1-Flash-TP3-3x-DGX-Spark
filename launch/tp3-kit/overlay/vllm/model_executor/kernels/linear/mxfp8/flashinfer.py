@@ -4,7 +4,7 @@
 # RECIPE OVERLAY (the LM-head kernel, 2026-11) — derived from the audited image file
 # sha256 6c07683b8a47f4ce271251ae8a5dc5561dd11559af50d0a7091e9d0da5ce5df3
 # One change: the FlashInfer CUTLASS MXFP8 linear kernel's backend argument
-# becomes selectable by VLLM_MXFP8_LINEAR_BACKEND (default "cutlass" = the
+# becomes selectable by VLLM_MXFP8_LINEAR_BACKEND (the shipped default is auto/b12x; "cutlass" = the
 # stock behaviour, byte-for-byte). With "auto" (or "b12x") flashinfer's own
 # preference picks the b12x "warp-level MMA kernel with small-M decode tiles",
 # which on SM121 is ~2.1x faster at the decode shape (M=1) with

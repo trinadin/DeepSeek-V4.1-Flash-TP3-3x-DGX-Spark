@@ -1,6 +1,6 @@
 # engram-host-hash — delete the per-step engram disk-read drain-sync
 
-Part of the shipped serving default (also usable standalone) for this recipe's pinned image: it computes the
+Installed by the shipped launcher (also usable standalone) for this recipe's pinned image: it computes the
 24 per-token engram hash ids on the **host** (CPU, numpy) from inputs that
 are already host-known, and stages them straight into the disk tables'
 pinned `ids_host` buffers — so the stock per-step GPU hash pipeline (the
@@ -133,19 +133,24 @@ patched file is compile-checked before it is written. `--verify` reports
 each site as `patched`, `original (not applied)`, or
 `FOREIGN/INCONSISTENT`.
 
-**Install AFTER any file-integrity gate, never before.** Two of the
-three patched files (`model.py` and `disk_table.py`) are SHA-256 pinned
-in `launch/tp3-kit/engine-identity.json` and asserted by
+**Install AFTER any file-integrity gate, never before.** Three of the
+patched files (`model.py`, `disk_table.py` and `state.py`) live in the
+engine tree; `model.py` and `disk_table.py` are SHA-256 pinned in
+`launch/tp3-kit/engine-identity.json` and asserted by
 `launch/tp3-kit/boot-gate-fork.py` at every boot. The order is: boot the
-engine, let the gate pass on the stock bytes, THEN `--apply` (the same
-pattern the recipe's other runtime overlays follow). On a persistent
-engine tree, `--revert` before the next boot or the gate will —
-correctly — fail on the changed bytes. Never move the identity pins to
-accommodate this patch; the gate's refusal is the audit working. The
-recipe's launcher does not install this overlay — it is always a
-manual, reversible step.
+container, let the gate pass on the stock bytes, THEN `--apply` (the same
+pattern the recipe's other runtime overlays follow). The shipped launcher
+does this automatically on every fresh container when
+`DS41_ENGRAM_HOST_HASH=1`; the manual form below is for a standalone boot.
+On a persistent engine tree, `--revert` before the next boot or the gate
+will — correctly — fail on the changed bytes. Never move the identity pins
+to accommodate this patch; the gate's refusal is the audit working.
 
-Nothing is active until the engine sees:
+The launcher installs and verifies the kit before `exec vllm serve`; if
+you are applying it by hand to a running container, the running process
+has already imported the old module, so the patch takes effect on the next
+**fresh** container, not on a `docker restart` (the gate would fail on the
+patched `model.py`). Nothing is active until the engine sees:
 
 ```sh
 DS41_ENGRAM_HOST_HASH=1          # enable the host path (read once)

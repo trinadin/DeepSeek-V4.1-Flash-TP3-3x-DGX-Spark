@@ -17,16 +17,17 @@ Prefill collectives above the dispatch limit still ride NCCL by policy.
    each box's `NODE_RANK` (head = 0). Validate with
    `sparknet topology validate nodes.json --transport oneshot-direct`.
 2. **`env-rank{0,1,2}.sh`** — per-rank routing fragments the launcher sources
-   inside the container. The templates use documentation ranges
+   inside the container. The templates use RFC 1918 placeholder ranges
    (`10.10.x.0/24`); set each rank's **peer→local-HCA map** and **HCA→subnet
    map** from your rendered node map
    (`sparknet topology render nodes.json <node> --transport oneshot-direct`
    prints the exact exports).
 3. **The wheel** — build once from the public tag (Apache-2.0):
    `python3 -m pip wheel --no-deps "dgx-spark-networking @ git+https://github.com/christopherowen/dgx-spark-networking@v0.5.0"`
-   and drop it at `tp3-kit/dgx_spark_networking-0.5.0-py3-none-any.whl`.
-   Install is `--no-deps --no-index` (the image already ships torch,
-   cuda-python and TileLang 0.1.12, which the compile gate qualifies).
+   and drop it at `tp3-kit/dgx_spark_networking-0.5.0-py3-none-any.whl`
+   **before** `stage-env` copies `tp3-kit/` to the boxes. Install is
+   `--no-deps --no-index` (the image already ships torch, cuda-python and
+   TileLang 0.1.12, which the compile gate qualifies).
 
 ## The GID-index trap (measured across boxes of differing firmware)
 
@@ -73,16 +74,22 @@ Pre-warm once per box, caged, with the lane parked or idle:
   (`_oneshot_tilelang._build` / `_allgather_tilelang._build` per dtype) into
   `TILELANG_CACHE_DIR`.
 
-The launcher bind-mounts `sparknet-cache/{roce,tilelang}` so every boot
-reuses them, and the worker overlay freezes kernel resolution after warm-up:
+The launcher bind-mounts the single `sparknet-cache/` directory and points
+`SPARKNET_ROCE_CACHE_DIR` / `TILELANG_CACHE_DIR` into it, so every boot
+reuses them. Create the NCCL staging directory yourself
+(`$HOME/ds41-flash-tp3/sparknet-cache/nccl/`); the launcher creates only
+`roce/` and `tilelang/`, and the worker overlay freezes kernel resolution after warm-up:
 a late compile raises instead of stalling a serving step.
 
 ## Enable / disable
 
-On: `VLLM_ENABLE_ROCE_ALLREDUCE=1 SPARKNET_ROCE_TOPOLOGY=direct` in the
-environment of every `start-tp3-fork.sh` invocation (the launcher refuses a
-half-armed boot: the gate fires only when both are present). The engine log
-must read `Using ['SPARKNET_ONESHOT', 'PYNCCL'] ... for group 'tp:0'`.
+On: put `VLLM_ENABLE_ROCE_ALLREDUCE=1` and
+`SPARKNET_ROCE_TOPOLOGY=direct` in **`config/cluster.env`** (the wrapper
+sources that file on every box; exporting them only in your local shell is
+not forwarded over SSH). The launcher refuses a half-armed boot: it gates
+the cache/fence on the host pair, then the in-container overlay on
+`SPARKNET_ROCE_TOPOLOGY` and the mounted rank env. The engine log must read
+`Using ['SPARKNET_ONESHOT', 'PYNCCL'] ... for group 'tp:0'`.
 
 Arming the transport installs its two overlays BEFORE the boot gate, so the
 armed boot differs from the shipped default in three manifest places —
@@ -96,5 +103,9 @@ switch all three (the launcher's wheel/routing steps tell you when):
 3. the `vllm/v1/worker/gpu_worker.py` pin → the sha256 of
    `tp3-kit/overlay/vllm/v1/worker/gpu_worker.py`.
 
-Off: run without those two envs — the stock communicator file is untouched,
-the transport stays PYNCCL, and nothing else changes.
+Off: leave both envs unset (the shipped default) — the stock communicator
+file is untouched, the transport stays PYNCCL, and nothing else changes.
+The shipped rank-env templates carry `EDIT_ME` placeholders; the launcher
+re-checks `NCCL_IB_HCA` / `NCCL_SOCKET_IFNAME` after sourcing the rank env
+and refuses rather than overwriting the validated site values with a
+placeholder.

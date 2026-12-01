@@ -41,6 +41,49 @@
 # pair with `ibdev2netdev` on each box.
 set -euo pipefail
 
+# Direct invocation is supported: when the staged profile sits beside this
+# script, source it so a bare `bash start-tp3-fork.sh` boots the shipped
+# posture rather than the launcher's conservative fallbacks. The wrapper
+# sources it too; the assignments are idempotent.
+if [ -z "${DS41_PROFILE_LOADED:-}" ]; then
+  _cfg=""
+  for _cand in "$(dirname "$0")/config/cluster.env" "$(dirname "$0")/../config/cluster.env"; do
+    if [ -r "$_cand" ]; then _cfg="$_cand"; break; fi
+  done
+  if [ -n "$_cfg" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "$_cfg"
+    set +a
+    export DS41_PROFILE_LOADED=1
+  fi
+fi
+
+# Patch-kit root: the staged layout keeps patches/ beside the launcher; the
+# checkout keeps them one level up. Resolve both so DRY_RUN/PRINT_CMD work
+# from either copy.
+_here="$(cd "$(dirname "$0")" && pwd)"
+if [ -d "$_here/patches" ]; then
+  PATCH_ROOT="$_here/patches"
+elif [ -d "$_here/../patches" ]; then
+  PATCH_ROOT="$(cd "$_here/../patches" && pwd)"
+else
+  PATCH_ROOT="$_here/patches"
+fi
+
+# The optional one-shot transport is a pair. Refuse either half: a topology
+# without the host enable never mounts the wheel/cache, and an enable without
+# a topology makes the engine try a collective that cannot form on this
+# cabling. Both are silent PYNCCL falls in the old launcher.
+if [ -n "${SPARKNET_ROCE_TOPOLOGY:-}" ] && [ "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}" != "1" ]; then
+  echo "[ds41-fork] REFUSING: SPARKNET_ROCE_TOPOLOGY is set but VLLM_ENABLE_ROCE_ALLREDUCE is not 1" >&2
+  exit 1
+fi
+if [ "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}" = "1" ] && [ -z "${SPARKNET_ROCE_TOPOLOGY:-}" ]; then
+  echo "[ds41-fork] REFUSING: VLLM_ENABLE_ROCE_ALLREDUCE=1 but SPARKNET_ROCE_TOPOLOGY is unset" >&2
+  exit 1
+fi
+
 # ---------------------------------------------------------------- image pin
 # DIGEST-pinned to the published manifest of nightly-20261015 (the tag
 # aliases it). A tag can move between deployments; a digest cannot.
@@ -105,7 +148,12 @@ CTX="${CTX:-1048576}"                     # 1M, measured and kept: pool bytes/bl
                                           # the trough well above the floor. The engine's token figure scales with
                                           # max_model_len; with the capacity overlay the figure is ~5.1M at the shipped 4096 step budget.
                                           # Quote BLOCKS as the invariant. Do NOT lower without a new boot result.
-MNBT="${MNBT:-${MAX_NUM_BATCHED_TOKENS:-8192}}"   # chunked-prefill batch width. 16384 REJECTED (worker OOM during compile at gmu 0.85); 8192 is the bare fallback (the shipped profile pins 4096). Retest only with a memory plan
+MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-4096}"
+MNBT="${MNBT:-${MAX_NUM_BATCHED_TOKENS}}"   # chunked-prefill batch width. 16384 REJECTED (worker OOM during compile at gmu 0.85); 4096 is shipped, 8192 the bare fallback. Retest only with a memory plan
+if [ "$MNBT" != "$MAX_NUM_BATCHED_TOKENS" ]; then
+  echo "[ds41-fork] REFUSING: MNBT=$MNBT but MAX_NUM_BATCHED_TOKENS=$MAX_NUM_BATCHED_TOKENS (one setting, two names)" >&2
+  exit 1
+fi
 LIMIT_MM_DEFAULT='{"image": 1024}'  # single-quoted literal: a brace-bearing default must never sit inside a ${VAR:-...} expansion; 1024 = max_model_len // 1024 tokens-per-image — the natural ceiling (the context window is the only image limit)
 LIMIT_MM="${LIMIT_MM:-$LIMIT_MM_DEFAULT}"               # vision: images per prompt (0 = tower stubbed); each image caps at 1,024 tokens, so 1024 == the context window as the only limit
 # Serialized prefills ("1") ship: one prefill at a time keeps decode
@@ -117,12 +165,12 @@ LIMIT_MM="${LIMIT_MM:-$LIMIT_MM_DEFAULT}"               # vision: images per pro
 # 19-21.
 PAR_PREFILLS="${PAR_PREFILLS:-1}"
 PREFILL_POLICY="${PREFILL_POLICY:-decode-aware}"
-# Decode-under-prefill share — KEEP (measured 2026-11): 0.2 static + 2048/step cap;
+# Decode-under-prefill share — KEEP (measured 2026-11): 0.2 static + 4096/step cap;
 # see the bootstrap comment for the measured why. Empty ("") = legacy behavior:
 # the ENGINE flag is then omitted (no --prefill-compute-share), though the
 # container's ENV still carries an empty PREFILL_COMPUTE_SHARE.
 PREFILL_COMPUTE_SHARE="${PREFILL_COMPUTE_SHARE-0.2}"
-PREFILL_TOKENS_PER_STEP="${PREFILL_TOKENS_PER_STEP:-2048}"
+PREFILL_TOKENS_PER_STEP="${PREFILL_TOKENS_PER_STEP:-4096}"
 # The b12x loader (KEEP, 2026-11): routes checkpoint views through an
 # asynchronous read ring (O_DIRECT bounce buffers on GB10 - read_mode=auto
 # resolves to "bounce" because capabilities(0).host_page_tables == 1), and cut
@@ -155,7 +203,6 @@ SPEC_CFG="${SPEC_CFG:-}"
 KV_CACHE_MEMORY_BYTES="${KV_CACHE_MEMORY_BYTES:-4.8g}"
 BLOCK_SIZE="${BLOCK_SIZE:-256}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-8}"
-MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-8192}"
 # The served name: the profile's knob wins, and ALIAS_NAME stays a working
 # alias when the profile does not set one. Resolved ONCE here, because a
 # two-variable fallback inside the serve line lets one of them shadow the
@@ -210,7 +257,8 @@ VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STEPS="${VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STE
 B12X_AUTOTUNE="${B12X_AUTOTUNE:-0}"
 PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,garbage_collection_threshold:0.6}"
 KIT_DIR="$(cd "$(dirname "$0")/tp3-kit" && pwd)"
-MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41mtpbuf2" && pwd)}"
+MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$PATCH_ROOT/ds41mtpbuf2}"
+ENGRAM_KIT_DIR="${ENGRAM_KIT_DIR:-$PATCH_ROOT/engram-host-hash}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -344,6 +392,14 @@ if [ "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}" = "1" ] && [ -n "${SPARKNET_ROCE_TOPOLOG
   set -a
   # shellcheck disable=SC1091
   . "/kit/sparknet/env-rank${NODE_RANK:-0}.sh"
+  # The rank env sets the fabric selectors too; refuse a placeholder instead
+  # of letting it overwrite the host-side values that just passed preflight.
+  case "${NCCL_IB_HCA:-}" in
+    ""|*EDIT_ME*) echo "[ds41-fork] REFUSING: sparknet env-rank set a placeholder NCCL_IB_HCA" >&2; exit 1 ;;
+  esac
+  case "${NCCL_SOCKET_IFNAME:-}" in
+    ""|*EDIT_ME*) echo "[ds41-fork] REFUSING: sparknet env-rank set a placeholder NCCL_SOCKET_IFNAME" >&2; exit 1 ;;
+  esac
   set +a
   python3 -m pip install --no-deps --no-index --quiet /kit/dgx_spark_networking-0.5.0-py3-none-any.whl \
     || { echo "[ds41-fork] sparknet wheel install FAILED" >&2; exit 1; }
@@ -374,10 +430,10 @@ python3 /kit/boot-gate-fork.py /model
 # of MXFP8 weights). flashinfer's own b12x "warp-level MMA kernel with
 # small-M decode tiles" runs the identical math at ~87% (~0.96 ms) and was
 # BIT-IDENTICAL in the in-container bench (max abs diff 0). The overlay is
-# installed ONLY when the knob is set, and only AFTER the boot gate has pinned
-# the audited stock file -- so the standing posture is the untouched image and
-# a new image cannot be silently downgraded by this file. Undo: leave the
-# knob unset.
+# installed when the knob is "auto"/"b12x" (the shipped default) and only
+# AFTER the boot gate has pinned the audited stock file; set the knob to
+# "cutlass" to leave the stock kernel. A new image cannot be silently
+# downgraded: its stock bytes must pass the gate first.
 if [ -n "${VLLM_MXFP8_LINEAR_BACKEND:-}" ]; then
   LMH_OV=/kit/overlay/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py
   LMH_DST=/usr/local/lib/python3.12/dist-packages/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py
@@ -426,6 +482,32 @@ if [ "${DS41_MTPBUF2:-1}" = "1" ]; then
   echo "[ds41-fork] DSpark MTP buffer skipped (160 MiB/rank) + fallback installed + pin verify PASS"
 fi
 
+# The engram host-hash kit (patches/engram-host-hash/): computes the 24
+# per-token engram row ids on the host and stages them straight into the
+# pinned disk-table buffers, deleting the per-step GPU hash -> D2H -> event
+# sync. Installed after the boot gate and after the model.py MTP patch (the
+# two anchored edits are disjoint; the MTP installer pins the stock file).
+# Gated by DS41_ENGRAM_HOST_HASH (shipped 1); 0 = stock native path.
+if [ "${DS41_ENGRAM_HOST_HASH:-1}" = "1" ]; then
+  if [ ! -f /kit-engram/install.py ]; then
+    echo "[ds41-fork] DS41_ENGRAM_HOST_HASH=1 but /kit-engram/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-engram/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --b12x-root /usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x \
+    --apply || exit 1
+  _eng_verify=$(python3 /kit-engram/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --b12x-root /usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x \
+    --verify) || { printf '%s\n' "$_eng_verify"; exit 1; }
+  printf '%s\n' "$_eng_verify"
+  [ "$(printf '%s\n' "$_eng_verify" | grep -c ': patched')" -eq 3 ] || {
+    echo "[ds41-fork] engram verify did not report three patched files" >&2; exit 1;
+  }
+  echo "[ds41-fork] engram host-hash kit installed + verify PASS (3/3 patched)"
+fi
+
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
 # sessions keep their first token at the cache-hit class after whole-pool
 # eviction storms. Gated by DS41_PIN (default 1 — the measured posture);
@@ -466,7 +548,8 @@ if [ "${DS41_W3:-1}" = "1" ]; then
       exit 1
     fi
   done
-  echo "[ds41-fork] w3 loader-side hook present (coded-plane builder + sitecustomize)"
+  ( cd /kit-w3 && md5sum -c OVERLAY-MD5 ) || exit 1
+  echo "[ds41-fork] w3 loader-side hook present (coded-plane builder + sitecustomize); overlay md5s OK"
 fi
 # Spec decode flag, built here so the serve line never carries a
 # conditional. Empty-default expansion only — a brace-bearing default
@@ -489,7 +572,7 @@ fi
 # short request decoding beside a deep prefill crawls at 1.4 tok/s on the
 # default posture (the scheduler alternates PURE steps, so a mixed-step cap
 # is a no-op — a measured boot refuted --max-num-scheduled-tokens). A STATIC
-# prefill-compute-share + a 2048/step contended-prefill cap fixes it. 0.5 was
+# prefill-compute-share + a 4096/step contended-prefill cap fixes it. 0.5 was
 # the first keep: it lifted that decode from 1.4 to 8.2-9.6 tok/s (~6.5x) at
 # ZERO idle cost (solo 26.1-28.9 tok/s, TTFT 0.46-0.73s vs the 29.2/0.5s
 # baseline) and a +2-11% deep-prefill wall.
@@ -524,7 +607,7 @@ fi
 # 1.6-4.3s TTFT (boot the pre-change record). Set PREFILL_COMPUTE_SHARE="" to restore the
 # legacy behavior.
 if [ -n "${PREFILL_COMPUTE_SHARE:-}" ]; then
-  PREFILL_FLAGS="${PREFILL_FLAGS} --prefill-compute-share ${PREFILL_COMPUTE_SHARE} --max-num-prefill-tokens-per-step ${PREFILL_TOKENS_PER_STEP:-2048}"
+  PREFILL_FLAGS="${PREFILL_FLAGS} --prefill-compute-share ${PREFILL_COMPUTE_SHARE} --max-num-prefill-tokens-per-step ${PREFILL_TOKENS_PER_STEP:-4096}"
 fi
 MOE_FLAG=""
 if [ -n "${MOE_BACKEND:-}" ]; then
@@ -542,7 +625,7 @@ exec vllm serve /model \
   ${HEADLESS_FLAG} \
   --max-model-len "${CTX}" \
   --gpu-memory-utilization "${GMU:-0.85}" \
-  --kv-cache-memory-bytes "${KV_CACHE_MEMORY_BYTES:-5g}" \
+  --kv-cache-memory-bytes "${KV_CACHE_MEMORY_BYTES:-4.8g}" \
   --served-model-name ${SERVED_MODEL_NAME:-main} \
   --limit-mm-per-prompt "${LIMIT_MM}" \
   --port "${PORT:-8600}" \
@@ -683,6 +766,9 @@ fi
 SPARKNET_CACHE_ARGS=""
 if [ "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}" = "1" ] && [ -n "${SPARKNET_ROCE_TOPOLOGY:-}" ]; then
   SN_CACHE="$HOME/ds41-flash-tp3/sparknet-cache"
+  if [ -z "${NCCL_FENCE_SHA:-}" ]; then
+    echo "[ds41-fork] WARN: sparknet armed without a fenced-NCCL sha; the stock 2.32.3 send-path bug remains (see tp3-kit/sparknet/README.md)" >&2
+  fi
   mkdir -p "$SN_CACHE/roce" "$SN_CACHE/tilelang"
   SPARKNET_CACHE_ARGS="-v $SN_CACHE:/sparknet-cache -e SPARKNET_ROCE_CACHE_DIR=/sparknet-cache/roce -e TILELANG_CACHE_DIR=/sparknet-cache/tilelang"
   echo "[ds41-fork] sparknet cache mount: $SN_CACHE"
@@ -737,9 +823,10 @@ run_args=(
   -e NCCL_DEBUG=INFO -e NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING,COLL
   -e NCCL_DEBUG_FILE="/tmp/nccl-rank${NODE_RANK:-0}.log"
   -e NCCL_NET=IB -e NCCL_IB_DISABLE=0
-  -v "${PIN_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41-pin" && pwd)}":/kit-pin:ro \
-  -v "${W3_KIT_DIR:-$(cd "$(dirname "$0")/patches/ds41-w3" && pwd)}":/kit-w3:ro \
+  -v "${PIN_KIT_DIR:-$PATCH_ROOT/ds41-pin}":/kit-pin:ro \
+  -v "${W3_KIT_DIR:-$PATCH_ROOT/ds41-w3}":/kit-w3:ro \
   -v "${MTPBUF2_KIT_DIR}":/kit-mtpbuf2:ro \
+  -v "${ENGRAM_KIT_DIR}":/kit-engram:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -760,7 +847,7 @@ run_args=(
   -e NCCL_BUFFSIZE="$NCCL_BUFFSIZE" -e NCCL_LL128_BUFFSIZE="$NCCL_LL128_BUFFSIZE" -e "NCCL_PROTO=$NCCL_PROTO"
   -e NCCL_IB_ADDR_FAMILY=AF_INET -e NCCL_IB_ROCE_VERSION_NUM=2
   -e NCCL_NET_GDR_LEVEL=LOC -e NCCL_NET_PLUGIN=none
-  -e VLLM_ENABLE_ROCE_ALLREDUCE=1
+  -e VLLM_ENABLE_ROCE_ALLREDUCE="${VLLM_ENABLE_ROCE_ALLREDUCE:-0}"
   -e VLLM_ROCE_ALLREDUCE_MAX_SIZE=2MB
   -e SPARKNET_ROCE_TOPOLOGY="${SPARKNET_ROCE_TOPOLOGY:-}"
   ${SPARKNET_CACHE_ARGS}
@@ -773,8 +860,8 @@ run_args=(
   -e VLLM_ENABLE_PCIE_ALLREDUCE=0
   -e B12X_AUTOTUNE="$B12X_AUTOTUNE"
   -e B12X_W4A8_TINY_DECODE="$B12X_W4A8_TINY_DECODE"
-  -e DS41_ENGRAM_HOST_HASH="${DS41_ENGRAM_HOST_HASH:-}"
-  -e DS41_ENGRAM_HOST_HASH_STRICT="${DS41_ENGRAM_HOST_HASH_STRICT:-}"
+  -e DS41_ENGRAM_HOST_HASH="${DS41_ENGRAM_HOST_HASH:-1}"
+  -e DS41_ENGRAM_HOST_HASH_STRICT="${DS41_ENGRAM_HOST_HASH_STRICT:-1}"
   # the b12x dynamic kernel's work source (2026-11). "materialized_queue" is
   # the production default and is the value in force previously: it
   # takes DIRECT routing while routed_rows <= 32 (_impl.py:2259), i.e. one full
@@ -790,8 +877,11 @@ run_args=(
   # Empty (the default) = no patch = the incumbent routing, byte-identical.
   -e B12X_DIRECT_ROUTING_MAX_ROUTED_ROWS="${B12X_DIRECT_ROUTING_MAX_ROUTED_ROWS:-}"
   -e VLLM_DS41_L2_PREFETCH="${VLLM_DS41_L2_PREFETCH:-1}"
-  -e VLLM_DS41_ATTENTION_COMPUTE="${VLLM_DS41_ATTENTION_COMPUTE:-bf16}"
-  -e DS41_PIN="${DS41_PIN:-1}"
+  -e VLLM_DS41_ATTENTION_COMPUTE="${VLLM_DS41_ATTENTION_COMPUTE:-auto}"
+  -e DS41_PIN="${DS41_PIN:-1}" \
+  -e VLLM_DS41_PIN_TTL_S="${VLLM_DS41_PIN_TTL_S:-1800}" \
+  -e VLLM_DS41_PIN_MAX_BLOCKS="${VLLM_DS41_PIN_MAX_BLOCKS:-6500}" \
+  -e VLLM_DS41_PIN_PRIO_MAX="${VLLM_DS41_PIN_PRIO_MAX:-1}"
   -e DS41_W3="${DS41_W3:-1}"
   -e PYTHONPATH="/kit-w3/engine-hook:/kit-w3"
   -e DS41_MTPBUF2="${DS41_MTPBUF2:-1}"
@@ -809,8 +899,8 @@ run_args=(
   # persisting-L2 set-aside. That set-aside is 0 by default, so the
   # protection the prefetcher asks for is inert. GB10's L2 is 24 MB and the
   # device allows an 18 MB set-aside; this knob sizes it. The default below
-  # is 0 = the driver limit untouched = the pre-kit behaviour, so the
-  # plumbing alone changes nothing. NOTE the env name is the GLM module's:
+  # is 12 = the shipped set-aside; set 0 for the driver limit untouched.
+  # NOTE the env name is the GLM module's:
   # the DS41 prefetcher reuses the GLM one.
   -e VLLM_GLM53_L2_PREFETCH_PERSIST_MB="${VLLM_GLM53_L2_PREFETCH_PERSIST_MB:-12}"
   # the grid sweep (2026-11): the issuing-CTA count of the bulk-L2 fill. The GLM

@@ -6,7 +6,7 @@ WHY. An abliterated build is the base checkpoint with an edit in a small set
 of tensors. That edit happens to live across many shard FILES, so the naive
 route ("download the other build") pulls every shard that contains even one
 edited tensor — for the build shipped here, 23 of 48 shards. The tensors
-themselves are a tiny fraction of that: at most 92 of the model's 96,085
+themselves are a tiny fraction of that: up to 108 manifest candidates (92 actually edited) of the model's 96,085
 tensors (~1.2 GiB of bytes). This tool takes the base checkpoint you
 already have, fetches exactly those tensors' byte ranges from the
 publisher's shard files (HTTP range requests — no whole shard is downloaded),
@@ -32,7 +32,9 @@ model hub, and ~160 GiB of free disk for the rebuilt shards. Base and build
 must share the safetensors layout (same tensor names, shapes, dtypes and
 data offsets) — the tool asserts this per shard before writing anything.
 
-EXIT CODES. 0 success; 2 any failure (a failed shard is deleted before exit).
+EXIT CODES. 0 success; 2 on a detected validation failure (a failed shard is
+deleted before exit). An unexpected filesystem/hub exception may exit 1 with a
+traceback.
 """
 from __future__ import annotations
 

@@ -1,6 +1,7 @@
 # ds41-pin — the session-prefix pin (resumed sessions keep their first token)
 
-An optional scheduler patch for this recipe's pinned image: when a chat
+A shipped scheduler patch for this recipe's pinned image (`DS41_PIN=1`
+default; `0` restores stock): when a chat
 session's cached prefix blocks would be evicted to make room for new
 prefills, the pin **marks them for keep-instead-of-reuse** and recycles
 other memory first. A conversation you come back to — at any size up to
@@ -23,15 +24,16 @@ scale, all sessions, no priority model and no per-request opt-in.
 
 Three anchored insertions in the pinned image's KV-cache recycling path
 (`vllm/v1/core/block_pool.py` and `vllm/v1/core/kv_cache_manager.py` —
-byte-pinned below), each pure bookkeeping: a pin-set on free, a preference in the
+pristine bytes md5-pinned in `install.py`), each pure bookkeeping: a pin-set on free, a preference in the
 recycler's victim choice, and a cap-driven re-pin on access. No numerics,
 no kernel changes; the model's outputs are untouched by construction.
 
 Safety properties, same pattern as this recipe's other kits:
 
-- **md5-pinned both ways**: the installer pins the pristine and patched
-  bytes of each target file; any foreign tree is refused; `--revert`
-  restores byte-exact.
+- **md5-pinned on the pristine bytes**: any foreign tree is refused; the
+  patched state is anchor-verified and `--revert` reconstructs the pristine
+  bytes exactly. (The target files are not whole-file-pinned in the patched
+  state because the anchors are the identity contract.)
 - **A CPU-only golden** proves the patched recycling logic's shape
   (it runs in-container at boot; the installer itself proves the
   lifecycle: refuse a foreign tree, apply, verify, byte-exact revert).
@@ -57,6 +59,8 @@ section) — the pin is bookkeeping and adds no memory cost of its own. Enabling
 bookkeeping overhead at free time (bounded, measured in the
 sub-millisecond-per-step class).
 
-Knobs (in-container env, all optional, sensible defaults): the pin
-TTL, the per-session block cap, and the priority ceiling; unset values
-run the measured defaults.
+Knobs (in-container env, all optional): `VLLM_DS41_PIN_TTL_S` (default
+1800 s), `VLLM_DS41_PIN_MAX_BLOCKS` (6500) and
+`VLLM_DS41_PIN_PRIO_MAX` (1, the priority ceiling). Unset values run
+those measured defaults; an invalid value silently disables the whole pin
+(the installer's ARM is inside a `try/except`).

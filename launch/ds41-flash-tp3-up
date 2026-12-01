@@ -136,6 +136,10 @@ do_stage_env() {
       || die "failed to stage the w3 kit to $box"
     scp -q -r "$SCRIPT_DIR/../patches/ds41mtpbuf2" "$box:~/$REMOTE_DIR/patches/" \
       || die "failed to stage the MTP-buffer kit to $box"
+    scp -q -r "$SCRIPT_DIR/../patches/engram-host-hash" "$box:~/$REMOTE_DIR/patches/" \
+      || die "failed to stage the engram host-hash kit to $box"
+    scp -q -r "$SCRIPT_DIR/../patches/ds41mhc-tile" "$box:~/$REMOTE_DIR/patches/" \
+      || die "failed to stage the mHC tile kit to $box"
   done
   say "stage-env: done"
 }

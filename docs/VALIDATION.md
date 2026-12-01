@@ -1,29 +1,30 @@
 # VALIDATION — ds41-flash-tp3
 
 Acceptance gates for the shipped (serving) profile. Run after every
-boot.
+fresh-container boot.
 
-**Where each gate runs.** Gates 1–5, gate 9 and gate 10 are plain HTTP and run
-from anywhere that can reach the head box. Gates 6–8 shell out to the
-local `docker` binary and must run **on the head box**, in the staged
-directory (`~/ds41-flash-tp3/`), where the container actually lives:
+**Where each gate runs.** Gates 1–5 and gates 10–11 are plain HTTP or
+`docker logs`; gates 6–8 shell out to the local `docker` binary and must
+run **on the head box**, in the staged directory
+(`~/ds41-flash-tp3/`), where the container actually lives:
 
 ```sh
 ssh SPARK_HEAD 'cd ~/ds41-flash-tp3 && python3 tp3-kit/verify-resolved-backends.py --container ds41-flash-tp3'
 ```
 
-Gate 9 is the exception to "from anywhere": it is a plain HTTP call,
-but it must be run **from the checkout** — its command names the kit
-file by its checkout-relative path
-(`python3 launch/tp3-kit/check-long-prompt-determinism.py …`). From the
-staged directory the same file is `~/ds41-flash-tp3/tp3-kit/…`.
+Gate 9 is a plain HTTP call, but its command must be run **from the
+recipe checkout** because it names the kit file by its checkout-relative
+path (`python3 launch/tp3-kit/check-long-prompt-determinism.py …`). From
+the staged directory the same file is `~/ds41-flash-tp3/tp3-kit/…`. Gate
+11 greps the head's container log; run it from the head, or over `ssh`.
 
 The kit is staged to the boxes by `ds41-flash-tp3-up stage-env`; it is
 also in the recipe checkout under `launch/tp3-kit/`, which is the copy
 to read but not the copy to run against a remote container.
 
-Tool prerequisites: `jq` for gates 2–5, and Python 3 with Pillow
-(`pip install pillow`) for gate 10.
+Tool prerequisites: `jq` and `curl` for the HTTP gates, Python 3 for gate 9,
+Python 3 with Pillow (`pip install pillow`) for gate 10, and Docker on the
+head for gate 11. Gate 9 additionally needs the recipe checkout.
 
 ## 1. Health
 
@@ -91,18 +92,17 @@ time curl -s http://HEAD_IP:8600/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"main","messages":[{"role":"user","content":"Write a detailed paragraph about ocean currents."}],"max_tokens":250,"temperature":0}' | \
   jq '.usage.completion_tokens'
-# expected: 250 tokens in a single-digit-second window (the shipped
-#           stack's no-spec reference is ~35 tok/s; with DSpark k=5
-#           counting-class prompts read ~2x the no-spec lane, but this
-#           gate's prompt is prose — treat the no-spec window as the
-#           reference point, not a failure bound).
+# expected: 250 tokens in a single-digit-second window. The shipped
+#           prose class is ~35-40 tok/s; the counting-class headline is
+#           ~105. This is a smoke gate, not a throughput gate — do not
+#           compare a prose run with the counting-class number.
 ```
 
 ## 6. KV pool (from boot log)
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep "GPU KV cache size"
-# expected: ~5.1M tokens (roughly 4.8x at a 1,048,576-token context) at
+# expected: ~5.1M tokens (roughly 4.9x at a 1,048,576-token context) at
 # the shipped 4096 step budget (~4.85M on the 8192 fallback), with the
 # capacity overlay installed; quote the block count as the invariant (it
 # is reservation-pinned — read it off your own healthy boot and hold it
@@ -123,10 +123,13 @@ docker image inspect eugr/spark-vllm-b12x:nightly-20261015 \
 # expected: 41e4f9a3005bca761eb883c6565c1a3667cfbb014d49ec3d97735c7cfe146616
 ```
 
-Both must hold on every box. The digest proves which manifest was
-pulled; the layer-list hash proves which bytes are on disk — an image
-imported rather than pulled can be content-identical while carrying no
-manifest digest, and the engine-identity gate
+The digest line must match on a pulled image. The layer-list hash must
+hold on every box. An imported image can be content-identical while
+carrying **no** `RepoDigest`: the first command prints nothing, which is
+the documented imported case, not a failure; the content hash is then the
+identity, and the preflight warns instead of failing. The digest proves
+which manifest was pulled; the layer-list hash proves which bytes are on
+disk. The engine-identity gate
 (`launch/tp3-kit/engine-identity.json`) proves what executes inside
 the container.
 
@@ -160,8 +163,10 @@ in the manifest. On the shipped one-cable-per-pair triangle the expected
 value is `PYNCCL`; with the optional sparknet layer armed it is
 per-group instead (see `tp3-kit/sparknet/README.md`). Why the one-shot
 collective cannot form on this fabric, and what to do when a fabric
-change flips this gate, is in the README section **The one-shot RoCE
-all-reduce is not engaged on this fabric**.
+change flips this gate, is in the README section **Transport: NCCL
+today, one-shot optional**. The gates certify the **unarmed** default;
+if you arm sparknet, update the three manifest entries listed in the
+sparknet README before treating gate 8 as a pass.
 
 Every expectation is read from the engine's own startup log, its own
 `/metrics` and its own resolved config — and the one expectation that is
@@ -213,10 +218,11 @@ first run against a lane you are accepting, so the allowance
 (`--logprob-tol`, default 0.05) can be tightened to what the lane
 actually produces rather than left as a guess.
 
-It sends an 8k-token prefill three times. Run it against a lane you are
+It sends a `max_num_batched_tokens + 10`-token prefill three times —
+~4.1k at the shipped 4096 budget, not 8k. Run it against a lane you are
 accepting, not against one carrying production traffic.
 
-## 10. Vision round-trip (requires LIMIT_MM > 0)
+## 10. Vision round-trip (skip only when LIMIT_MM=0)
 
 Send a generated image with known content and require specific recovery:
 
@@ -235,6 +241,37 @@ curl -s http://HEAD_IP:8600/v1/chat/completions \
 # expected: the description names a yellow triangle (apex up) and a red
 # rectangle (lower right) on a blue background
 ```
+
+## 11. Runtime kit log lines
+
+The boot installs four post-gate kits. Their install/self-check lines are
+the only direct evidence that they armed; a stock boot can still pass every
+HTTP gate, which is how the v1.13.0 W3 regression slipped through. Run this
+after the first generation requests (the engram self-check latches on the
+first plain and first spec batch):
+
+```sh
+docker logs ds41-flash-tp3 2>&1 | grep -E \
+  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|DS41 host engram hash self-check PASSED'
+```
+
+Expected, one per armed kit:
+
+- `[ds41-w3] runtime installed (loader)` **and** `[ds41-w3] self-check PASS`
+  — the coded-scale plane matches the stock sfb for every expert. A
+  `SELF-CHECK FAIL` line is a failure even if the lane serves.
+- `[ds41-fork] session-prefix pin installed`
+- `[ds41-fork] DSpark MTP buffer skipped`
+- `DS41 host engram hash self-check PASSED on a plain batch` **and** `…
+  on a spec batch` (the spec line appears once DSpark has run).
+
+A missing line means the corresponding kit did not arm. For the engram kit
+with `DS41_ENGRAM_HOST_HASH_STRICT=0`, it can also mean the kit armed and
+fell back after a self-check mismatch; look for `SELF-CHECK FAILED` in the
+boot log (`/tmp/ds41-boot-head.log`). The shipped default is strict (a
+mismatch fails the boot), so the fallback path is opt-in. With the shipped
+defaults all four are on; a deliberate `DS41_*=0` makes the corresponding
+line legitimately absent.
 
 ## Pass criteria
 

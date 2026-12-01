@@ -1,6 +1,7 @@
 # ds41-w3 — the coded expert-scales overlay (weights-side memory back)
 
-An optional overlay for this recipe's pinned image: five Python kernel files
+The shipped overlay for this recipe's pinned image (`DS41_W3=1` default; `0`
+runs stock): five Python kernel files
 copied over the b12x MoE shared-kernel directory at boot
 (`flashinfer/experimental/b12x/moe/_shared/kernels/`), plus four loader-side
 files on `PYTHONPATH` that build the coded plane those kernels read. It packs
@@ -31,14 +32,15 @@ put on `PYTHONPATH` (all nine md5-pinned in `OVERLAY-MD5`):
 | `w3_coded_common.py` | the shared coded-scale primitives |
 | `w3_runtime.py` | loader hook: builds the coded plane the kernels read |
 | `ds41spec/coded_sfb.py` | the lossless E8M0 grid ↔ coded-plane codec |
-| `ds41spec/coded_plane.py` | the loader-side `[codes || bases]` buffer builder |
+| `ds41spec/coded_plane.py` | the loader-side `[codes \|\| bases]` buffer builder |
 | `engine-hook/sitecustomize.py` | imports the runtime at interpreter start |
 
 No scheduler files, no engine patches, no config — the overlay touches only
-the MoE kernel layer and its loader hook. The five kernel files are
-self-contained (no imports outside the package's own modules); `python3 -m
-py_compile` clean; the loader-side codec uses only Python + torch; the hook
-uses only stdlib.
+the MoE kernel layer and its loader hook. The five kernel files import only
+the image's own cutlass/b12x/CUDA-binding packages (no new dependency);
+`python3 -m py_compile` clean. The loader-side codec uses Python + torch;
+`sitecustomize.py` itself is stdlib-only, but importing `w3_runtime` pulls
+torch (the image already loads torch for every engine process).
 
 ## Safety
 
@@ -60,8 +62,10 @@ uses only stdlib.
 
 ```sh
 cd /path/to/this/kit
-md5sum -c OVERLAY-MD5   # (macOS: md5 -r $(awk '{print $2}' OVERLAY-MD5))
-# the launcher does this at boot; manually:
+md5sum -c OVERLAY-MD5   # the launcher runs this at boot; on macOS, compare
+                        # `md5 -r "$(awk '{print $2}' OVERLAY-MD5)"` by eye
+                        # (md5 -r prints digests, it does not compare)
+# manually:
 # cp <the five files> /usr/local/lib/python3.12/dist-packages/flashinfer/experimental/b12x/moe/_shared/kernels/
 # The manual path must use the literal value DS41_W3=1: the five kernel files
 # use the older non-zero spelling, while the hook is strict, so `true`/`01`
