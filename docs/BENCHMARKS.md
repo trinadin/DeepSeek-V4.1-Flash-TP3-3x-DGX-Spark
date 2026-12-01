@@ -1,0 +1,84 @@
+# Benchmarks and comparisons — ds41-flash-tp3
+
+All figures are single-boot point estimates on this hardware class. The reference posture is the shipped profile (see the README); transport-armed decode rows are noted in the table. The 2048-threshold and root-fix rows are component receipts until the next full card (see `KNOWN-ISSUES.md`).
+
+## Served numbers
+
+One **reference** profile (gmu 0.85, 1M context, kernel autotune off, engram
+on NVMe, host-hash kit installed). **Transport posture:** the
+decode-throughput rows (single-stream and 4/8/16 aggregate) are carded with
+the optional one-shot transport armed; the deep-prefill and arrival rows are
+not. A stock quick-start boot
+runs PYNCCL and lands roughly the documented deltas lower — ~5% single-stream
+and ~12–15% on the two-stream aggregate (see [Transport](ARCHITECTURE.md#transport-nccl-today-one-shot-optional)).
+
+**The serving profile** (~4.8 GiB KV with the KV-accounting overlay —
+the "capacity overlay" below — DSpark k=5, one serialized prefill, the
+2048 long-prefill threshold, **root fix on**, `MAX_NUM_SEQS=8`):
+
+| Metric | Value |
+|---|---|
+| Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–40) — carded on the reference profile |
+| Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
+| Deep-prefill wall (cold ~350K, this hardware class) | **~89 s at the shipped 2048 threshold** (the admission price against an unclipped ~76 s fill); the 1024 alternative is ~110 s, the 0/unclipped point ~76 s with whole-fill arrivals; short-prefill rates mid-3K tok/s at 1024, higher at 2048 |
+| Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired 4096 layer (with the coded expert-scales kit, the shipped default) held worst-moment available memory in a **~0.6–0.8 GiB band** across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
+| DSpark MTP hidden buffer | **160 MiB/rank less allocation** (4096 × 4 × 5120 × 2 B), source-exact; no speed claim — see [Speculative decode](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial) and `../patches/ds41mtpbuf2/` |
+| Arrival TTFT of a NEW short chat beside any deep prefill | **~1.8 s** at the shipped 2048 threshold (the 1024 alternative is ~0.96–1.01 s; unclipped is the whole fill). A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
+| Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the reference profile; no stall class at the depths measured) |
+| KV reservation / pool | **~4.8 GiB** → **~5.1M tokens (~4.9× at 1M)** at the shipped 4096 step budget — sized for headroom under load, not for the largest possible figure (see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever)) |
+| Engram drain-sync | deleted by the **launcher-installed** host-hash kit: ~8% → **~2%** of worker wall-time |
+| Quality | clean across the acceptance gates (FIXLOG 21/22) |
+
+(Figures are single-boot point estimates; boot-to-boot variance a few percent.
+`MAX_NUM_SEQS=16` extends the aggregate ladder but costs fill-time headroom;
+it is not the shipped default. The
+**capacity overlay** is a two-file patch the bootstrap installs before the
+boot gate: stock KV accounting charges every request the worst-case span
+of all its sliding-window groups; the overlay charges each request its
+window+lookahead and the unsettled batches once — which is why the same
+reservation reports a larger pool. FIXLOG failure mode 15.)
+
+## Comparison with other V4.1-Flash recipes
+
+Every figure in the other rows is **other people's published number**,
+read from the linked repository — not measured here, and not comparable
+cell for cell (checkpoint, weight format, engine and transport all
+differ). The landscape's shape, not a claim to a win:
+
+| Recipe | Engine | TP | Image | KV pool | Context |
+|---|---|---|---|---|---|
+| **This one** | vLLM (b12x fork), native weights | **3** | **public Docker Hub, digest-pinned** | **~5.1M** | **1M** |
+| [MiaAI-Lab](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks) | SGLang | 3 (a 4-node line too) | SGLang base pinned by digest + local overlay | 750K (TP3) | 256K (TP3) |
+| [christopherowen/spark-ds41f](https://github.com/christopherowen/spark-ds41f) | vLLM (custom fork) | 3 or 4 | built from the repo | 1.3M–5.5M (TP3) – 11.6M (TP4) | 256K (TP3, 4k) / 1M (TP3, TP4) |
+| [tonyd2wild](https://github.com/tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks) | TensorFold (a Zig engine); older vLLM lanes | 2 or 4 | built from source | 1.05M (TP2) – 29M positions | 300K – 1M |
+
+Two things this recipe does differently from all three: the engine image
+is **public** — pull it by digest and the boot is reproducible — and the
+shape is three nodes on a RoCE triangle rather than a ring of four.
+
+## Upstream's own 3-node recipe
+
+The image's project ships
+`recipes/3x-spark-cluster/deepseek-v4.1-flash.yaml` — the same model,
+image lineage and triangle, as a YAML for their cluster runner
+(`cluster_only: true`, no acceptance gates of its own). Where the two
+differ:
+
+| knob | this recipe | upstream 3-node |
+|---|---|---|
+| `--kv-cache-memory-bytes` | `4.8g` | `0.5g` |
+| `--gpu-memory-utilization` | `0.85` | `0.87` |
+| `--max-num-seqs` | `8` (or `16` serving) | `2` |
+| `--max-num-batched-tokens` | `4096` (shipped) | `4096` |
+| `--max-model-len` | `1048576` | `auto` |
+| speculative decode | dspark k=5 | dspark, 7 tokens |
+| `--load-format` | `b12x` | `b12x` |
+| linear / attention backend | unset — the engine's policy, gated | pinned `b12x` ×3 |
+
+Two rows are the thesis: upstream asks for ~10× less KV and 4× fewer
+sequences — a speed-shaped lane; this recipe asks for a large pool and a
+pinned 1M context, with the drafter kept on top of the
+pool. Leaving the dense and attention backends unset is deliberate — the
+engine's own policy is what gate 8 audits; the MoE backend is the one
+exception (pinned `b12x` with the kill switch, whose safety condition the
+same gate asserts).

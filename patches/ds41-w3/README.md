@@ -14,7 +14,7 @@ per rank of weights-side memory at stock-equivalent quality and speed**
 GB10 is unified-memory: weights-side savings are host-memory savings.
 On the stack this recipe ships without this overlay, four concurrent deep
 fills exhausted headroom and a watch on free memory stopped the lane (the
-README's memory section). With the overlay armed, the same class of
+docs/ARCHITECTURE.md's memory section). With the overlay armed, the same class of
 shapes rides a materially wider margin — eight concurrent deep fills
 complete end to end. **This kit is what keeps the lane up under load, by
 leaving it that margin.**
@@ -74,5 +74,5 @@ md5sum -c OVERLAY-MD5   # the launcher runs this at boot; on macOS, compare
 
 Measured on this hardware class: ~2.5 GiB/rank of weights-side memory
 returned; expert-path speed stock-equivalent; the memory story is the
-entire point. See the README's memory section for the headroom results
+entire point. See the docs/ARCHITECTURE.md's memory section for the headroom results
 with the overlay armed.

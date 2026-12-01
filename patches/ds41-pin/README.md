@@ -54,7 +54,7 @@ resumed sessions at the cache-hit first-token class; acceptance,
 corruption, and NaN batteries clean on the kit's own carding boot. On
 the stack this recipe ships, the warm-resume behavior (cache-hit class,
 ~1 s) is carded directly; pool-filling eviction storms need fill shapes
-beyond the shipped stack's memory ceiling (see the README's memory
+beyond the shipped stack's memory ceiling (see the docs/ARCHITECTURE.md's memory
 section) — the pin is bookkeeping and adds no memory cost of its own. Enabling costs a small
 bookkeeping overhead at free time (bounded, measured in the
 sub-millisecond-per-step class).

@@ -21,20 +21,21 @@
 # "disk" is consumed THERE. The "model loading" figure is the non-engram
 # weights; the tables stream at runtime.
 #
-# SERVE LINE (the shipped profile in config/cluster.env): gmu 0.85,
+# SERVE LINE (the shipped posture in config/cluster.env): gmu 0.85,
 # kv-cache-memory-bytes 4.8g (with the capacity overlay the pool reads
 # ~5.1M tokens at 1M; quote BLOCKS as the invariant), ctx 1048576 (1M;
 # the reservation pins the pool, not ctx), ONE serialized prefill + the
-# long-prefill threshold 1024 (a new chat's first token beside any deep
-# prefill lands in ~1 s), a static decode-under-prefill share of 0.2
+# 2048 long-prefill threshold (a new chat's first token beside any deep
+# prefill lands in ~1.8 s; the 1024 alternate is ~1 s at a ~110 s fill),
+# a static decode-under-prefill share of 0.2
 # plus the shipped 4096/step prefill layer (a short request DECODING
 # beside that same prefill: ~1.4 -> ~25 tok/s; the measured ladder sits
 # on the PREFILL_COMPUTE_SHARE comment),
 # b12x kernel autotune OFF (heuristic plans ship as prebuilt
 # cubins; boots in roughly half the tuned time, decode parity, a few
 # percent slower one-time cold prefill), DSpark speculative decode k=5
-# ON (~2x single-stream at this pool; the history is the README's
-# Speculative decode section).
+# ON (~2x single-stream at this pool; the history is in
+# docs/ARCHITECTURE.md's speculative-decode section).
 #
 # FABRIC: the RoCE pair and the management interface are site-specific.
 # Set NCCL_IB_HCA and NCCL_SOCKET_IFNAME before booting; find the RoCE
@@ -82,6 +83,16 @@ fi
 if [ "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}" = "1" ] && [ -z "${SPARKNET_ROCE_TOPOLOGY:-}" ]; then
   echo "[ds41-fork] REFUSING: VLLM_ENABLE_ROCE_ALLREDUCE=1 but SPARKNET_ROCE_TOPOLOGY is unset" >&2
   exit 1
+fi
+
+# The staged payload carries a KIT-MD5 manifest (stage-env writes it). A
+# checkout without one is a developer run and is left alone; a staged box
+# must prove the kits/tools/docs are the bytes that were staged.
+if [ -f "$_here/KIT-MD5" ] && [ -f "$_here/tools/kit-md5.py" ]; then
+  python3 "$_here/tools/kit-md5.py" --check "$_here" || {
+    echo "[ds41-fork] KIT-MD5 verification failed; re-run stage-env" >&2
+    exit 1
+  }
 fi
 
 # ---------------------------------------------------------------- image pin
@@ -193,7 +204,7 @@ if [ -z "$ENGRAM_CONFIG" ]; then
 fi
 # DSpark speculative decoding — empty default = OFF is the bare fallback
 # only; the shipped profile in config/cluster.env sets DSpark k=5 (the
-# history is the README's Speculative decode section). However it is
+# history is in docs/ARCHITECTURE.md's speculative-decode section). However it is
 # set, the JSON must stay COMPACT — it crosses an unquoted word-split
 # expansion in the bootstrap, so any space breaks it into garbage args.
 SPEC_CFG="${SPEC_CFG:-}"
@@ -259,6 +270,7 @@ PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,gar
 KIT_DIR="$(cd "$(dirname "$0")/tp3-kit" && pwd)"
 MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$PATCH_ROOT/ds41mtpbuf2}"
 ENGRAM_KIT_DIR="${ENGRAM_KIT_DIR:-$PATCH_ROOT/engram-host-hash}"
+ROOTFIX_KIT_DIR="${ROOTFIX_KIT_DIR:-$PATCH_ROOT/ds41-rootfix}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -508,6 +520,28 @@ if [ "${DS41_ENGRAM_HOST_HASH:-1}" = "1" ]; then
   echo "[ds41-fork] engram host-hash kit installed + verify PASS (3/3 patched)"
 fi
 
+# The root-fix kit (patches/ds41-rootfix/): drains stale prefill
+# reservations left by a client abort, so a later short request can win a
+# turn instead of waiting behind a reservation that can never settle. It is
+# post-gate and touches only the scheduler; inert on healthy traffic.
+# Gated by DS41_ROOTFIX (shipped 1); 0 = stock scheduler.
+if [ "${DS41_ROOTFIX:-1}" = "1" ]; then
+  if [ ! -f /kit-rootfix/install.py ]; then
+    echo "[ds41-fork] DS41_ROOTFIX=1 but /kit-rootfix/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-rootfix/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --apply || exit 1
+  python3 /kit-rootfix/golden_test.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
+  _rf_verify=$(python3 /kit-rootfix/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --verify --expect patched) || { printf '%s\n' "$_rf_verify"; exit 1; }
+  printf '%s\n' "$_rf_verify"
+  echo "[ds41-fork] root fix installed + verify PASS (3/3 patched)"
+fi
+
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
 # sessions keep their first token at the cache-hit class after whole-pool
 # eviction storms. Gated by DS41_PIN (default 1 — the measured posture);
@@ -679,7 +713,7 @@ sample_memory() {
 }
 
 start_probe() {
-  local start=$SECONDS min_kb=0 min_avail_kb=0 min_free_kb=0 seen=0 status="" mem="" head_kb="" avail_kb="" free_kb="" rest=""
+  local start=$SECONDS min_kb=0 min_avail_kb=0 min_free_kb=0 seen=0 status="" mem="" head_kb="" avail_kb="" free_kb="" rest="" container_seen=0
   local have_min=0 have_avail=0 have_free=0
   local verdict="UNKNOWN" detail="container never reached a terminal state"
   : > "$PROBE_OUT"
@@ -687,6 +721,13 @@ start_probe() {
     status="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)"
     case "$status" in
       exited|dead|removing) break ;;
+      "")
+        # start_probe runs just BEFORE docker run; an empty status there is
+        # not an absent container. Only treat empty as removal after the
+        # container has actually been observed.
+        [ "$container_seen" -eq 1 ] && break
+        ;;
+      *) container_seen=1 ;;
     esac
     mem="$(sample_memory || true)"
     if [ -n "$mem" ]; then
@@ -814,19 +855,23 @@ run_args=(
   --ipc host
   --ulimit stack=67108864
   --ulimit memlock=-1
-  --cap-add IPC_LOCK
+  --cap-add IPC_LOCK \
+  --stop-timeout 30 \
+  --log-driver json-file --log-opt max-size=50m --log-opt max-file=3 \
+  -v "$_here/logs/nccl:/var/log/nccl"
   -e NODE_RANK="${NODE_RANK:-0}"
   -e DIST_MASTER_PORT="$DIST_MASTER_PORT"
   -e ROLE="$ROLE" -e NODE_IP="$NODE_IP" -e HEAD_IP="$HEAD_IP"
   -e CLUSTER_SIZE="$CLUSTER_SIZE"
   -e VLLM_HOST_IP="$NODE_IP"
   -e NCCL_DEBUG=INFO -e NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING,COLL
-  -e NCCL_DEBUG_FILE="/tmp/nccl-rank${NODE_RANK:-0}.log"
+  -e NCCL_DEBUG_FILE="/var/log/nccl/nccl-rank${NODE_RANK:-0}.log"
   -e NCCL_NET=IB -e NCCL_IB_DISABLE=0
   -v "${PIN_KIT_DIR:-$PATCH_ROOT/ds41-pin}":/kit-pin:ro \
   -v "${W3_KIT_DIR:-$PATCH_ROOT/ds41-w3}":/kit-w3:ro \
   -v "${MTPBUF2_KIT_DIR}":/kit-mtpbuf2:ro \
   -v "${ENGRAM_KIT_DIR}":/kit-engram:ro \
+  -v "${ROOTFIX_KIT_DIR}":/kit-rootfix:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -885,6 +930,12 @@ run_args=(
   -e DS41_W3="${DS41_W3:-1}"
   -e PYTHONPATH="/kit-w3/engine-hook:/kit-w3"
   -e DS41_MTPBUF2="${DS41_MTPBUF2:-1}"
+  -e DS41_ROOTFIX="${DS41_ROOTFIX:-1}"
+  -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-2048}"
+  -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"
+  -e VLLM_DS41_TTFT_BOOST="${VLLM_DS41_TTFT_BOOST:-0}"
+  -e VLLM_DS41_TTFT_BOOST_MIN_TOKENS="${VLLM_DS41_TTFT_BOOST_MIN_TOKENS:-32768}"
+  -e VLLM_DS41_PRIO_HIGH="${VLLM_DS41_PRIO_HIGH:--1}"
   # the budget sweep (2026-11): the per-window L2-prefetch fill budgets. GB10's L2 is
   # 24 MB and one layer's live working set is the WO + FFN + NEXT windows
   # together, so the shipped defaults (20+16+20 = 56 MB) stage 2.3x what the
@@ -970,4 +1021,5 @@ else
 fi
 
 start_probe &
+mkdir -p "$_here/logs/nccl"
 exec docker run "${run_args[@]}"

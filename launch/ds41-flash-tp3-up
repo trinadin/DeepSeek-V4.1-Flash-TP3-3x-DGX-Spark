@@ -8,6 +8,9 @@
 #   ./launch/ds41-flash-tp3-up start --yes  # launch head first, then the workers
 #   ./launch/ds41-flash-tp3-up stop         # graceful stop all
 #   ./launch/ds41-flash-tp3-up health       # check :8600 on head
+#   ./launch/ds41-flash-tp3-up start --yes --wait  # block until /health
+#   ./launch/ds41-flash-tp3-up status       # one status pass over all boxes
+#   ./launch/ds41-flash-tp3-up warm         # request + kit markers
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -44,6 +47,8 @@ REMOTE_DIR="${REMOTE_DIR:-ds41-flash-tp3}"       # landing dir on each box
 
 # ---------------------------------------------------------------- preflight
 do_preflight() {
+  local doctor_out
+  doctor_out="$(do_doctor 2>&1)" || { printf '%s\n' "$doctor_out"; die "doctor failed; fix the local config first"; }
   say "preflight: verifying image, checkpoint, fabric on all boxes"
 
   # The fabric placeholders must be filled in before any box is touched.
@@ -68,6 +73,9 @@ do_preflight() {
       want_digest='$IMAGE_DIGEST'
       want_layers='$IMAGE_CONTENT_SHA256'
       ckpt='$MODEL_DIR'
+      ifname='$NCCL_SOCKET_IFNAME'
+      hcas='$NCCL_IB_HCA'
+      name='$CONTAINER_NAME'
 
       # 1. image present, with the expected manifest digest
       if ! docker image inspect \"\$img\" >/dev/null 2>&1; then
@@ -97,6 +105,43 @@ do_preflight() {
         echo '  MISSING: checkpoint not staged'; exit 1
       fi
 
+      # 3b. the fabric itself: HCA present and active, the management
+      # interface present, the RoCE netdev at the recipe's MTU, and GID
+      # visibility. The old preflight only checked the placeholders, so a
+      # wrong port pair failed minutes into the boot.
+      for cmd in docker nvidia-smi ibv_devinfo ibdev2netdev; do
+        command -v \"\$cmd\" >/dev/null 2>&1 || { echo \"  MISSING: \$cmd not on PATH\"; exit 1; }
+      done
+      nvidia-smi -L >/dev/null 2>&1 || { echo '  MISSING: nvidia-smi cannot see a GPU'; exit 1; }
+      ip link show \"\$ifname\" >/dev/null 2>&1 || { echo \"  MISSING: management interface \$ifname\"; exit 1; }
+      IFS=,; for hca in \$hcas; do
+        dev=\${hca%%:*}
+        ibv_devinfo -d \"\$dev\" >/dev/null 2>&1 || { echo \"  MISSING: HCA \$dev\"; exit 1; }
+        ibv_devinfo -d \"\$dev\" | grep -q 'state:[[:space:]]*PORT_ACTIVE' \
+          || { echo \"  DOWN: HCA \$dev port is not active\"; exit 1; }
+        netdev=\$(ibdev2netdev 2>/dev/null | awk -v d=\"\$dev\" '\$1==d {print \$5; exit}')
+        if [ -n \"\$netdev\" ]; then
+          mtu=\$(cat /sys/class/net/\"\$netdev\"/mtu 2>/dev/null || echo 0)
+          [ \"\$mtu\" -ge 9000 ] 2>/dev/null \
+            || { echo \"  MTU: \$dev/\$netdev is \$mtu, expected >= 9000\"; exit 1; }
+        fi
+      done
+      unset IFS
+      if command -v show_gids >/dev/null 2>&1; then
+        show_gids 2>/dev/null | awk '\$6 == \"v2\" { found=1 } END { exit !found }' \
+          || { echo '  MISSING: no RoCE v2 GID visible'; exit 1; }
+      else
+        echo '  WARN: show_gids is absent; the RoCE v2 GID check was skipped'
+      fi
+      sudo -n true 2>/dev/null || echo '  WARN: passwordless sudo is not available (start needs it for the cache drop)'
+      avail_kb=\$(df -Pk \"\$ckpt\" 2>/dev/null | awk 'NR==2 {print \$4}')
+      if [ -n \"\$avail_kb\" ] && [ \"\$avail_kb\" -lt 104857600 ] 2>/dev/null; then
+        echo '  WARN: less than 100 GiB free on the checkpoint filesystem'
+      fi
+      if docker ps --filter \"name=^/\$name$\" --format '{{.Names}}' 2>/dev/null | grep -q .; then
+        echo '  WARN: a container named '\$name' is already running; start will remove it'
+      fi
+
       # 4. memory headroom (advisory; the load decides). MemAvailable reads ~0
       # on this unified-memory kernel (see the RAM-PROBE row in docs/FIXLOG.md),
       # so measure reclaimable headroom the same way the launcher does: free +
@@ -112,92 +157,190 @@ do_preflight() {
 
 # ---------------------------------------------------------------- stage-env
 do_stage_env() {
-  say "stage-env: copying config + launcher to all boxes"
-  for box in "${ALL_BOXES[@]}"; do
-    say "  staging to $box"
-    on "$box" "mkdir -p ~/$REMOTE_DIR/config ~/$REMOTE_DIR/tp3-kit" \
-      || die "failed to create $REMOTE_DIR on $box"
-    scp -q "$ENV_SRC" "$box:~/$REMOTE_DIR/config/cluster.env" \
-      || die "failed to stage cluster.env to $box"
-    scp -q "$SCRIPT_DIR/start-tp3-fork.sh" "$box:~/$REMOTE_DIR/start-tp3-fork.sh" \
-      || die "failed to stage start-tp3-fork.sh to $box"
-    # the WHOLE kit travels: the gates and manifest, the overlay tree the
-    # bootstrap installs on every boot (KV-capacity, and the LM-head overlay
-    # when its knob is set), and the optional sparknet fabric kit (env
-    # templates + node-map template). If you built the transport wheel, it
-    # rides along from tp3-kit/ as-is.
-    scp -q -r "$SCRIPT_DIR/tp3-kit" "$box:~/$REMOTE_DIR/" \
-      || die "failed to stage tp3-kit to $box"
-    on "$box" "mkdir -p ~/$REMOTE_DIR/patches" \
-      || die "failed to create patches dir on $box"
-    scp -q -r "$SCRIPT_DIR/../patches/ds41-pin" "$box:~/$REMOTE_DIR/patches/" \
-      || die "failed to stage the pin kit to $box"
-    scp -q -r "$SCRIPT_DIR/../patches/ds41-w3" "$box:~/$REMOTE_DIR/patches/" \
-      || die "failed to stage the w3 kit to $box"
-    scp -q -r "$SCRIPT_DIR/../patches/ds41mtpbuf2" "$box:~/$REMOTE_DIR/patches/" \
-      || die "failed to stage the MTP-buffer kit to $box"
-    scp -q -r "$SCRIPT_DIR/../patches/engram-host-hash" "$box:~/$REMOTE_DIR/patches/" \
-      || die "failed to stage the engram host-hash kit to $box"
-    scp -q -r "$SCRIPT_DIR/../patches/ds41mhc-tile" "$box:~/$REMOTE_DIR/patches/" \
-      || die "failed to stage the mHC tile kit to $box"
+  say "stage-env: staging config, launcher, kits, tools and docs"
+  local tmp
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ds41-stage.XXXXXX")"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/config"
+  cp "$ENV_SRC" "$tmp/config/cluster.env"
+  cp "$SCRIPT_DIR/start-tp3-fork.sh" "$tmp/start-tp3-fork.sh"
+  for f in README.md CHANGELOG.md LICENSE; do
+    [ -f "$SCRIPT_DIR/../$f" ] && cp "$SCRIPT_DIR/../$f" "$tmp/$f"
   done
-  say "stage-env: done"
+  # the WHOLE kit travels: the gates and manifest, the overlay tree the
+  # bootstrap installs on every boot (KV-capacity, and the LM-head overlay
+  # when its knob is set), the optional sparknet fabric kit, every patch
+  # kit, and the operator tools/docs. If you built the transport wheel, it
+  # rides along from tp3-kit/ as-is.
+  cp -R "$SCRIPT_DIR/tp3-kit" "$tmp/tp3-kit"
+  for d in patches tools docs; do
+    [ -e "$SCRIPT_DIR/../$d" ] && cp -R "$SCRIPT_DIR/../$d" "$tmp/$d"
+  done
+  find "$tmp" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+  find "$tmp" -type f -name '*.pyc' -delete 2>/dev/null || true
+  python3 "$SCRIPT_DIR/../tools/kit-md5.py" --write "$tmp" >/dev/null \
+    || die "failed to write the kit manifest"
+  for box in "${ALL_BOXES[@]}"; do
+    say "  staging to $box (one stream)"
+    COPYFILE_DISABLE=1 tar -C "$tmp" -cf - . \
+      | on "$box" "mkdir -p ~/$REMOTE_DIR && rm -rf ~/$REMOTE_DIR/tp3-kit ~/$REMOTE_DIR/patches ~/$REMOTE_DIR/tools ~/$REMOTE_DIR/docs && tar -C ~/$REMOTE_DIR -xf - && cd ~/$REMOTE_DIR && python3 tools/kit-md5.py --check ." \
+      || die "failed to stage to $box"
+  done
+  say "stage-env: done (KIT-MD5 verified on all boxes)"
 }
 
 # ---------------------------------------------------------------- start
 do_start() {
-  local CONFIRM="${1:-}"
-  [ "$CONFIRM" = "--yes" ] || { say "pass --yes to confirm"; exit 1; }
+  local CONFIRM="" WAIT=0
+  for arg in "$@"; do
+    case "$arg" in
+      --yes) CONFIRM=1 ;;
+      --wait) WAIT=1 ;;
+      *) die "unknown start option: $arg" ;;
+    esac
+  done
+  [ "$CONFIRM" = "1" ] || { say "pass --yes to confirm"; exit 1; }
+  local boot_id BOOT_DIR
+  boot_id="$(date -u +%Y%m%dT%H%M%SZ)"
+  BOOT_DIR="$REMOTE_DIR/boots/$boot_id"
 
-  say "start: dropping page cache on all boxes"
+  say "start: boot $boot_id; dropping page cache on all boxes"
   for box in "${ALL_BOXES[@]}"; do
-    on "$box" "sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 \
+    on "$box" "CONTAINER_NAME='$CONTAINER_NAME'; REMOTE_DIR='$REMOTE_DIR'; mkdir -p ~/$BOOT_DIR; \
+      sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 \
       || echo '  WARN: could not drop the page cache (passwordless sudo required)'; \
       docker rm -f $CONTAINER_NAME 2>/dev/null; true"
   done
 
   say "start: launching head ($SPARK_HEAD, rank 0)"
   on "$SPARK_HEAD" "
+    REMOTE_DIR='$REMOTE_DIR'
     cd ~/$REMOTE_DIR || exit 1
     test -f start-tp3-fork.sh || { echo '  MISSING: start-tp3-fork.sh not staged'; exit 1; }
     set -a; . config/cluster.env; set +a
-    NODE_IP=$HEAD_IP NODE_RANK=0 ROLE=head GMU=\$GMU \
-      setsid nohup bash start-tp3-fork.sh > /tmp/ds41-boot-head.log 2>&1 &
+    bd=\"\$HOME/$BOOT_DIR\"; mkdir -p \"\$bd\"
+    PROBE_OUT=\"\$bd/probe.txt\" NODE_IP=$HEAD_IP NODE_RANK=0 ROLE=head GMU=\$GMU \
+      setsid nohup bash start-tp3-fork.sh > \"\$bd/head.log\" 2>&1 &
   " || die "head launch failed"
   sleep 15
 
   say "start: launching workers"
   on "$SPARK_A" "
+    REMOTE_DIR='$REMOTE_DIR'
     cd ~/$REMOTE_DIR || exit 1
     test -f start-tp3-fork.sh || { echo '  MISSING: start-tp3-fork.sh not staged'; exit 1; }
     set -a; . config/cluster.env; set +a
-    NODE_IP=$WORKER_A_IP NODE_RANK=1 ROLE=worker HEAD_IP=$HEAD_IP GMU=\$GMU \
-      setsid nohup bash start-tp3-fork.sh > /tmp/ds41-boot-w1.log 2>&1 &
+    bd=\"\$HOME/$BOOT_DIR\"; mkdir -p \"\$bd\"
+    PROBE_OUT=\"\$bd/probe.txt\" NODE_IP=$WORKER_A_IP NODE_RANK=1 ROLE=worker HEAD_IP=$HEAD_IP GMU=\$GMU \
+      setsid nohup bash start-tp3-fork.sh > \"\$bd/w1.log\" 2>&1 &
   " || die "worker A launch failed"
 
   on "$SPARK_B" "
+    REMOTE_DIR='$REMOTE_DIR'
     cd ~/$REMOTE_DIR || exit 1
     test -f start-tp3-fork.sh || { echo '  MISSING: start-tp3-fork.sh not staged'; exit 1; }
     set -a; . config/cluster.env; set +a
-    NODE_IP=$WORKER_B_IP NODE_RANK=2 ROLE=worker HEAD_IP=$HEAD_IP GMU=\$GMU \
-      setsid nohup bash start-tp3-fork.sh > /tmp/ds41-boot-w2.log 2>&1 &
+    bd=\"\$HOME/$BOOT_DIR\"; mkdir -p \"\$bd\"
+    PROBE_OUT=\"\$bd/probe.txt\" NODE_IP=$WORKER_B_IP NODE_RANK=2 ROLE=worker HEAD_IP=$HEAD_IP GMU=\$GMU \
+      setsid nohup bash start-tp3-fork.sh > \"\$bd/w2.log\" 2>&1 &
   " || die "worker B launch failed"
 
-  say "start: all three launched; health in ~5–6 min"
+  say "start: all three launched; boot dir ~/$BOOT_DIR"
   say "  check: curl http://$HEAD_IP:$PORT/health"
+  if [ "$WAIT" = "1" ]; then
+    do_wait "$boot_id" || die "boot $boot_id did not become healthy"
+  fi
 }
 
-# ---------------------------------------------------------------- stop
-do_stop() {
-  say "stop: removing containers on all boxes"
+do_wait() {
+  local boot_id="${1:?boot id}"
+  say "wait: polling /health on $HEAD_IP (up to 6 min)"
+  on "$SPARK_HEAD" "
+    CONTAINER_NAME='$CONTAINER_NAME'
+    for i in \$(seq 1 72); do
+      code=\$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://localhost:$PORT/health || true)
+      if [ \"\$code\" = 200 ]; then
+        echo \"health: 200 after \$((i * 5))s\"; exit 0
+      fi
+      st=\$(docker inspect -f '{{.State.Status}}' $CONTAINER_NAME 2>/dev/null || true)
+      if [ \"\$st\" = exited ] || [ \"\$st\" = dead ]; then
+        echo \"container: \$st\"; exit 1
+      fi
+      sleep 5
+    done
+    echo 'timeout waiting for /health'; exit 1
+  " || return 1
+  say "wait: UP; boot $boot_id"
+}
+
+do_status() {
+  local rc=0
+  say "status: three boxes"
   for box in "${ALL_BOXES[@]}"; do
-    on "$box" "docker rm -f $CONTAINER_NAME 2>/dev/null; true"
+    on "$box" "
+      CONTAINER_NAME='$CONTAINER_NAME'; REMOTE_DIR='$REMOTE_DIR'
+      echo '  --- $box ---'
+      st=\$(docker inspect -f '{{.State.Status}} | {{.State.StartedAt}} | exit={{.State.ExitCode}}' $CONTAINER_NAME 2>/dev/null || echo 'absent')
+      echo \"  container: \$st\"
+      if [ '$box' = '$SPARK_HEAD' ]; then
+        code=\$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://localhost:$PORT/health || true)
+        echo \"  /health: \$code\"
+      fi
+      REMOTE_DIR='$REMOTE_DIR'; latest=\$(ls -1dt \"\$HOME/$REMOTE_DIR/boots\"/* 2>/dev/null | head -1 || true)
+      if [ -n \"\$latest\" ]; then
+        echo \"  latest boot: \${latest##*/}\"
+        if [ -f \"\$latest/probe.txt\" ]; then
+          grep -E 'BOOT RESULT|HEADROOM GATE' \"\$latest/probe.txt\" | tail -2 | sed 's/^/  probe: /' || true
+        fi
+      fi
+    " || rc=1
   done
-  say "stop: done"
+  return "$rc"
 }
 
-# ---------------------------------------------------------------- health
+do_logs() {
+  local which=all follow=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --follow) follow=1 ;;
+      "") ;;
+      *) which="$arg" ;;
+    esac
+  done
+  local boxes=()
+  case "$which" in
+    all) boxes=("${ALL_BOXES[@]}") ;;
+    head) boxes=("$SPARK_HEAD") ;;
+    w1|worker1) boxes=("$SPARK_A") ;;
+    w2|worker2) boxes=("$SPARK_B") ;;
+    *) die "logs target must be all|head|w1|w2" ;;
+  esac
+  [ "$follow" = "1" ] && [ "${#boxes[@]}" -ne 1 ] && die "--follow needs one target (head|w1|w2)"
+  for box in "${boxes[@]}"; do
+    local role=head
+    [ "$box" = "$SPARK_A" ] && role=w1
+    [ "$box" = "$SPARK_B" ] && role=w2
+    say "logs: $box ($role)"
+    if [ "$follow" = "1" ]; then
+      on "$box" "REMOTE_DIR='$REMOTE_DIR'; latest=\$(ls -1dt \"\$HOME/$REMOTE_DIR/boots\"/* 2>/dev/null | head -1); f=\"\$latest/$role.log\"; [ -f \"\$f\" ] || f=/tmp/ds41-boot-$role.log; tail -n 100 -f \"\$f\""
+    else
+      on "$box" "REMOTE_DIR='$REMOTE_DIR'; latest=\$(ls -1dt \"\$HOME/$REMOTE_DIR/boots\"/* 2>/dev/null | head -1); f=\"\$latest/$role.log\"; [ -f \"\$f\" ] || f=/tmp/ds41-boot-$role.log; echo \"  \$f\"; tail -n 100 \"\$f\" 2>/dev/null || echo '  (no log)'"
+    fi
+  done
+}
+
+do_stop() {
+  say "stop: stopping workers first, then the head"
+  for box in "$SPARK_A" "$SPARK_B" "$SPARK_HEAD"; do
+    on "$box" "CONTAINER_NAME='$CONTAINER_NAME'; docker stop -t 30 $CONTAINER_NAME >/dev/null 2>&1 || true; \
+      docker rm -f $CONTAINER_NAME >/dev/null 2>&1 || true"
+  done
+  say "stop: done (boot logs and NCCL logs kept)"
+}
+
 do_health() {
+  local deep=0
+  [ "${1:-}" = "--deep" ] && deep=1
   say "health: checking engine on $HEAD_IP:$PORT"
   on "$SPARK_HEAD" "curl -s -o /dev/null -w '%{http_code}\n' --max-time 6 \
     http://localhost:$PORT/health" | \
@@ -209,14 +352,85 @@ do_health() {
         exit 1
       fi
     done
+  [ "$deep" = "1" ] || return 0
+  do_warm
+}
+
+do_warm() {
+  say "warm: one plain and one spec-shaped request, then kit markers"
+  on "$SPARK_HEAD" "
+    CONTAINER_NAME='$CONTAINER_NAME'
+    rootfix_on='$DS41_ROOTFIX'; w3_on='$DS41_W3'; pin_on='$DS41_PIN'; mtp_on='$DS41_MTPBUF2'; engram_on='$DS41_ENGRAM_HOST_HASH'
+    for body in \
+      '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ready.\"}],\"max_tokens\":8,\"temperature\":0}' \
+      '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Count from 1 to 20.\"}],\"max_tokens\":64,\"temperature\":0}'; do
+      out=\$(curl -sS --max-time 120 -X POST http://localhost:$PORT/v1/chat/completions \
+        -H 'Content-Type: application/json' -d \"\$body\") || exit 1
+      printf '%s' \"\$out\" | grep -q '\"choices\"' || { echo 'warm: no choices'; exit 1; }
+      printf 'warm: %s\n' \"\$(printf '%s' \"\$out\" | tr -d '\n' | cut -c1-120)\"
+    done
+    echo 'warm: requests OK'
+    logs=\$(docker logs $CONTAINER_NAME 2>&1 || true)
+    for marker in '\[ds41-w3\] runtime installed' '\[ds41-w3\] self-check PASS' '\[ds41-fork\] session-prefix pin installed' '\[ds41-fork\] DSpark MTP buffer skipped' '\[ds41-fork\] root fix installed' 'DS41 host engram hash self-check PASSED'; do
+      case \"\$marker\" in
+        *ds41-w3*) [ \"\$w3_on\" = 1 ] || continue ;;
+        *session-prefix*) [ \"\$pin_on\" = 1 ] || continue ;;
+        *MTP*) [ \"\$mtp_on\" = 1 ] || continue ;;
+        *root\ fix*) [ \"\$rootfix_on\" = 1 ] || continue ;;
+        *engram*) [ \"\$engram_on\" = 1 ] || continue ;;
+      esac
+      printf '%s\n' \"\$logs\" | grep -q \"\$marker\" || { echo \"warm: MISSING \$marker\"; exit 1; }
+    done
+    echo 'warm: READY'
+  " || return 1
+}
+
+do_doctor() {
+  local fail=0
+  say "doctor: local config and kits"
+  case "${MODEL_DIR:-}" in ""|*YOURUSER*) echo '  FAIL: MODEL_DIR still has the placeholder'; fail=1 ;; esac
+  case "${NCCL_IB_HCA:-}" in ""|EDIT_ME*) echo '  FAIL: NCCL_IB_HCA placeholder'; fail=1 ;; esac
+  case "${NCCL_SOCKET_IFNAME:-}" in ""|EDIT_ME*) echo '  FAIL: NCCL_SOCKET_IFNAME placeholder'; fail=1 ;; esac
+  [ "${SPARK_HEAD:-}" != "${SPARK_A:-}" ] && [ "${SPARK_A:-}" != "${SPARK_B:-}" ] || { echo '  FAIL: box names are not distinct'; fail=1; }
+  [ "${HEAD_IP:-}" != "${WORKER_A_IP:-}" ] && [ "${WORKER_A_IP:-}" != "${WORKER_B_IP:-}" ] || { echo '  FAIL: box IPs are not distinct'; fail=1; }
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d.get("method")=="dspark"; assert int(d.get("num_speculative_tokens",0))>0' "$SPEC_CFG" 2>/dev/null || { echo '  FAIL: SPEC_CFG is not a DSpark JSON object'; fail=1; }
+  case "${IMAGE_DIGEST:-}" in sha256:*) : ;; *) echo '  FAIL: IMAGE_DIGEST is not sha256:...'; fail=1 ;; esac
+  case "${VLLM_ENABLE_ROCE_ALLREDUCE:-0}:${SPARKNET_ROCE_TOPOLOGY:-}" in
+    0:|1:direct|1:head|1:worker) : ;;
+    *) echo '  FAIL: sparknet pair is half-armed (set both or neither)'; fail=1 ;;
+  esac
+  [ "${MOE_BACKEND:-b12x}" != "b12x" ] || [ "${B12X_W4A8_TINY_DECODE:-0}" = "0" ] || { echo '  FAIL: b12x requires B12X_W4A8_TINY_DECODE=0 (clamp)'; fail=1; }
+  case "${EXTRA_SERVE_ARGS:-}" in *--long-prefill-token-threshold*) : ;; *) echo '  FAIL: EXTRA_SERVE_ARGS missing the long-prefill threshold'; fail=1 ;; esac
+  if [ "${PREFILL_TOKENS_PER_STEP:-4096}" != "${MAX_NUM_BATCHED_TOKENS:-4096}" ]; then
+    echo '  FAIL: PREFILL_TOKENS_PER_STEP and MAX_NUM_BATCHED_TOKENS are a pair'; fail=1
+  fi
+  if printf '%s' "${EXTRA_SERVE_ARGS:-}" | grep -qE -- '--long-prefill-token-threshold[ =]1024([^0-9]|$)'; then
+    [ "${VLLM_DS41_BOOST_CHUNK_TOKENS:-2048}" = "1024" ] || {
+      echo '  WARN: threshold 1024 with root-fix chunk != 1024 (R8 would widen the clip)'; }
+  elif printf '%s' "${EXTRA_SERVE_ARGS:-}" | grep -qE -- '--long-prefill-token-threshold[ =]2048([^0-9]|$)'; then
+    :
+  else
+    echo '  WARN: the long-prefill threshold is neither 1024 nor 2048'
+  fi
+  for k in ds41-rootfix ds41-pin ds41-w3 ds41mtpbuf2 engram-host-hash ds41mhc-tile; do
+    [ -d "$SCRIPT_DIR/../patches/$k" ] || { echo "  FAIL: patches/$k is missing"; fail=1; }
+  done
+  [ -f "$SCRIPT_DIR/../tools/kit-md5.py" ] || { echo '  FAIL: tools/kit-md5.py is missing'; fail=1; }
+  [ "$fail" = 0 ] && say "doctor: OK" || say "doctor: FAIL"
+  return "$fail"
 }
 
 # ---------------------------------------------------------------- main
 case "${1:-}" in
   preflight)  do_preflight ;;
+  doctor)     do_doctor ;;
   stage-env)  do_stage_env ;;
-  start)      do_start "${2:-}" ;;
+  start)      shift; do_start "$@" ;;
+  wait)       do_wait "${2:-}" ;;
+  status)     do_status ;;
+  logs)       do_logs "${2:-all}" "${3:-}" ;;
   stop)       do_stop ;;
-  health)     do_health ;;
-  *)          echo "Usage: $0 {preflight|stage-env|start [--yes]|stop|health}"; exit 1 ;;
+  health)     do_health "${2:-}" ;;
+  warm)       do_warm ;;
+  *)          echo "Usage: $0 {doctor|preflight|stage-env|start --yes [--wait]|wait <id>|status|logs [all|head|w1|w2] [--follow]|stop|health [--deep]|warm}"; exit 1 ;;
 esac

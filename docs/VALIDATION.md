@@ -163,8 +163,8 @@ in the manifest. On the shipped one-cable-per-pair triangle the expected
 value is `PYNCCL`; with the optional sparknet layer armed it is
 per-group instead (see `tp3-kit/sparknet/README.md`). Why the one-shot
 collective cannot form on this fabric, and what to do when a fabric
-change flips this gate, is in the README section **Transport: NCCL
-today, one-shot optional**. The gates certify the **unarmed** default;
+change flips this gate, is in the Transport section of
+[`docs/ARCHITECTURE.md`](ARCHITECTURE.md#transport-nccl-today-one-shot-optional). The gates certify the **unarmed** default;
 if you arm sparknet, update the three manifest entries listed in the
 sparknet README before treating gate 8 as a pass.
 
@@ -244,7 +244,7 @@ curl -s http://HEAD_IP:8600/v1/chat/completions \
 
 ## 11. Runtime kit log lines
 
-The boot installs four post-gate kits. Their install/self-check lines are
+The boot installs five post-gate kits. Their install/self-check lines are
 the only direct evidence that they armed; a stock boot can still pass every
 HTTP gate, which is how the v1.13.0 W3 regression slipped through. Run this
 after the first generation requests (the engram self-check latches on the
@@ -252,7 +252,7 @@ first plain and first spec batch):
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep -E \
-  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|DS41 host engram hash self-check PASSED'
+  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|DS41 host engram hash self-check PASSED'
 ```
 
 Expected, one per armed kit:
@@ -262,15 +262,17 @@ Expected, one per armed kit:
   `SELF-CHECK FAIL` line is a failure even if the lane serves.
 - `[ds41-fork] session-prefix pin installed`
 - `[ds41-fork] DSpark MTP buffer skipped`
+- `[ds41-fork] root fix installed + verify PASS (3/3 patched)`
 - `DS41 host engram hash self-check PASSED on a plain batch` **and** `…
   on a spec batch` (the spec line appears once DSpark has run).
 
 A missing line means the corresponding kit did not arm. For the engram kit
 with `DS41_ENGRAM_HOST_HASH_STRICT=0`, it can also mean the kit armed and
 fell back after a self-check mismatch; look for `SELF-CHECK FAILED` in the
-boot log (`/tmp/ds41-boot-head.log`). The shipped default is strict (a
+boot directory (`~/ds41-flash-tp3/boots/<timestamp>/head.log`, or the
+legacy `/tmp/ds41-boot-head.log`). The shipped default is strict (a
 mismatch fails the boot), so the fallback path is opt-in. With the shipped
-defaults all four are on; a deliberate `DS41_*=0` makes the corresponding
+defaults all five are on; a deliberate `DS41_*=0` makes the corresponding
 line legitimately absent.
 
 ## Pass criteria
