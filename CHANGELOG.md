@@ -1,5 +1,25 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.18.0 — the splice tool, hardened)** — `tools/splice-delta.py`
+  and its desk test are replaced with a hardened version. The tool now
+  checks the metadata files against the publisher's listing **before** it
+  rebuilds anything (a base copy that is not the build's own file stops the
+  run with nothing written); refuses a **masked digest** (what the hub shows
+  an anonymous reader of a gated build) and a shard with no published
+  SHA-256 instead of mis-handling either, and takes a hub read token for a
+  gated build (`--token-file`; the token goes to the hub alone — never to
+  a download's CDN redirect, never to a listing's next-page link that
+  leaves the hub); refuses a build whose shard list or tensor layout
+  differs from the base's with a clean exit instead of a traceback; keeps
+  the partial shard inside the destination, where its failure cleanup finds
+  it; never writes into the base directory or any directory inside it; and
+  says in its last line whether the hard links were hash-checked. Its desk
+  test grows from five checks to eighteen properties (twenty-eight checks),
+  runs on Python 3.8, 3.9, 3.13 and 3.14, and leaves no bytecode cache
+  behind. The alternate-weights section in `docs/ARCHITECTURE.md` is
+  corrected with it (the desk test is run with `python3`, not `bash`; a
+  candidate-tensor count is stated as the upper bound it is). No serving
+  setting changed.
 - **2026-12 (v1.17.1 — the public card lands)** — documentation-only patch:
   the shipped v1.17.0 configuration was booted on the three boxes and carded
   (c1/c4/c8/c12 prose, deep-fill wall, arrival, abort repro, quality). No
@@ -140,7 +160,8 @@
 - **2026-11 (v1.9.0 — alternate weights as a switchable alias)** — the
   launcher's `--served-model-name` is unquoted (multiple served names:
   `SERVED_MODEL_NAME="uncensored main"`; single-word values byte-identical),
-  and the README gains the abliterated-builds section: the splice method
+  and `docs/ARCHITECTURE.md` gains the alternate-weights section: the
+  splice method
   (manifest-diff, hard-link the identical shards, SHA-verify every fetched
   shard against the publisher manifest), the alias-switch pattern, and the
   pre-declared veto set that gates any weights swap (capability battery,

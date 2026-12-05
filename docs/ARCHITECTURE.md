@@ -686,7 +686,8 @@ its own bootstrap noise) with the pool unchanged to the token.
 
 **The delta splice: the edited tensors only (~1.2 GiB instead of
 ~160 GiB).** For the build validated here, the edit is small at the tensor
-level — **up to 108 manifest candidates (92 actually edited) of the model's 96,085 tensors**: the refusal
+level — **at most 108 of the model's 96,085 tensors: the manifest's
+candidates, 92 of them in the layers whose shards differ**: the refusal
 direction projected out of two projections (the attention output projection
 and the shared-expert down projection) across 23 layers. One layer's tensors
 per shard *file*, so the edit sits across 23 of the 48 files — which is why
@@ -704,24 +705,35 @@ the shard route costs ~160 GiB. `tools/splice-delta.py` takes the other route:
   SHA-256** and deletes any mismatch, so an incomplete tensor list fails
   closed instead of producing a checkpoint that silently differs from the
   publisher's,
-- hard-links the 25 identical shards and copies + verifies the metadata
-  files, then writes a provenance marker.
+- refuses what it cannot verify — a **masked digest** (what the hub shows
+  an anonymous reader of a gated build), a shard with no published SHA-256,
+  a build with shards or a tensor layout the base does not have — and never
+  writes into the base directory or any directory inside it,
+- checks the metadata files against the publisher's listing **before it
+  rebuilds anything** — a base copy that is not the build's own file stops
+  the run with nothing written — then hash-checks and hard-links the 25
+  identical shards (zero extra bytes), copies those files, and writes a
+  provenance marker.
 
 ```sh
 python3 tools/splice-delta.py --base-dir /path/to/deepseek-v4.1-flash-1017 \
     --manifest tools/abliterated-delta-moonmath.json
 # -> a sibling directory: all 48 shards and the four metadata files
 #    bit-for-bit the publisher's build, plus _SPLICE_SOURCE.json; any
-#    other published file is absent. If a metadata file's build digest
-#    differs from the base, the tool refuses and tells you to copy it by hand.
+#    other published file is absent. If a metadata file in the base is not
+#    the build's own, the tool refuses before it rebuilds anything.
+#    (The build here is public. For a gated one: request access, `hf auth
+#    login`, then add --token-file ~/.cache/huggingface/token — the token
+#    goes to the hub alone.)
 ```
 
-Roughly a hundred times less download than the shard route, at the cost of
-~160 GiB of local disk for the rebuilt shards and a few minutes of local
-copying. The tool's desk test — `bash tools/test_splice_delta.py`, synthetic
-shards and no network — covers the five properties above (the same proof
-the "fails closed" claim rests on). The result is the same checkpoint either way — serve it exactly as
-described above.
+Over a hundred times less download than the shard route, at the cost of
+~160 GiB of local disk for the rebuilt shards. The tool's desk test —
+`python3 tools/test_splice_delta.py`, synthetic shards and no network —
+covers eighteen properties, the bit-exactness and fail-closed ones above
+among them (the same proof the "fails closed" claim rests on), and runs
+on Python 3.8, 3.9, 3.13 and 3.14. The result is the same checkpoint either
+way — serve it exactly as described above.
 
 The validated build referenced above is
 `MoonMath-ai/DeepSeek-V4.1-Flash-1017-uncensored` — an external community

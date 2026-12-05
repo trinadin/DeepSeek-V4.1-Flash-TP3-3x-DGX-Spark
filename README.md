@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.17.1.** The recipe is one topology and one
+**This README describes v1.18.0.** The recipe is one topology and one
 serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
