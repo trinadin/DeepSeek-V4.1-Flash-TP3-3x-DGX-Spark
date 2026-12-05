@@ -7,8 +7,9 @@ The exhaustive launch environment, the values a reader is most likely to touch, 
 `config/cluster.env` is the exhaustive launch environment. Below are the
 shipped values a reader is most likely to touch; every other value in the
 file is either plumbing or a documented fallback. The bootstrap installs
-the five runtime kits (pin, W3, root fix, MTPBUF2, engram) and the capacity
-overlay; it does not install the optional mHC tile.
+the six runtime kits (pin, W3, root fix, MTPBUF2, the tokenizer piece
+cache, engram) and the capacity overlay; it does not install the optional
+mHC tile.
 
 ```sh
 # Cluster (EDIT THESE)
@@ -45,6 +46,8 @@ MAX_NUM_BATCHED_TOKENS=4096        # the step budget — the MEMORY lever
                                    # in the compile phase (FIXLOG 9)
 DS41_MTPBUF2=1                     # skip the unused DSpark MTP hidden buffer
                                    # (160 MiB/rank; patches/ds41mtpbuf2/)
+DS41_TOKENCACHE=1                  # tokenizer piece cache: no whole-prompt
+                                   # re-encode each turn (patches/ds41tokencache/)
 DS41_W3=1                          # coded expert scales + loader hook
                                    # (patches/ds41-w3/); 0 = stock kernels
 DS41_PIN=1                         # session-prefix pin (patches/ds41-pin/);
@@ -106,6 +109,11 @@ valve that keeps the margin above it, and `vm.swappiness` — see [The host memo
 - **A new upstream image** — the engine-identity gate refuses any image
   whose build stamp or engine-critical hashes differ. Re-audit, then
   re-pin.
+- **A new upstream image, for the kits that pin their target file** —
+  `patches/ds41tokencache/` pins the stock bytes of
+  `vllm/tokenizers/deepseek_v41.py`; on a changed file its installer
+  refuses and the boot stops at the kit. `DS41_TOKENCACHE=0` boots the
+  stock encode until the pin is re-derived.
 - **A rebase that touches TP=3** — upstream vLLM rejects TP=3 for this
   model outright (64 heads do not divide by 3); the head padding this
   recipe depends on is fork-local.

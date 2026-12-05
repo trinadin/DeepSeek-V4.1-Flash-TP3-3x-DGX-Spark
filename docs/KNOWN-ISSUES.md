@@ -21,8 +21,15 @@ property of the shipped sequence cap, not a regression. The default remains
 The engine's API-server process has been observed at ~1.2 GiB after heavy
 aborted long-prompt traffic, and at ~5.2 GiB on a node with ~300 MiB
 reclaimable (FIXLOG 39). The engine keeps serving but the head's margin is
-gone. Mitigation is a planned restart at a quiet point; this is a known
-upstream-side growth, not a recipe kit.
+gone. **One cause is now a recipe kit:** the whole-prompt re-encode on
+every turn, removed by `patches/ds41tokencache/` (FIXLOG 48) — on fresh
+boots the front end's growth over three long sessions fell from roughly
+half a GiB to roughly an eighth (measured on an alternate-weights build
+under the concurrent-serving tier, with `--long-prefill-token-threshold`
+at its manual alternate of 1024; this recipe ships 2048). **The rest is
+upstream-side growth, not a recipe kit.** With the cache on, a fresh boot's
+margin still fell by about one and a half GiB in its first six hours of
+traffic. Mitigation is still a planned restart at a quiet point.
 
 ## Vision counting drifts at large batch sizes
 

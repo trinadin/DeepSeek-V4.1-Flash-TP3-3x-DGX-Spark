@@ -1,5 +1,35 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.19.0 — the tokenizer piece cache)** — one new kit,
+  `patches/ds41tokencache/`, on by default (`DS41_TOKENCACHE=1`). Every
+  chat turn tokenizes the whole rendered prompt again, and an agent loop
+  re-sends its history on every turn; the stock encode's transient working
+  set is not handed back in full, so long sessions ratcheted the front-end
+  process's memory. The kit caches `piece → ids` at calibrated added-token
+  cuts — token for token the stock result, and fail-closed to the stock
+  encode on any doubt (build proofs, a decline list, a sampled shadow
+  verification, and a test on the real checkpoint tokenizer inside the
+  container right after the install). In a two-sided comparison on fresh
+  boots, three sessions climbing to ~420K tokens grew the stock front end
+  by roughly half a GiB at its peak and left it roughly two fifths of a
+  GiB larger; with the cache the growth was roughly an eighth of a GiB and
+  flat. Token ids were identical to the stock encode on every prompt
+  replayed; a warm session's first token arrived sooner on every session
+  measured; in the first six hours of one serving boot, about 96–98 % of
+  prompt tokens came from the cache.
+  `DS41_TOKENCACHE=0` is the stock encode; deleting the flag file disarms
+  the running process without a restart. The operator verbs know the kit
+  (`doctor` and `warm`). The memory-floor section, the known
+  issue on front-end growth and the triage table say what it does and does
+  not fix: it removes one ratchet, not growth itself. **Not yet measured:**
+  a boot of this recipe's own launcher with the kit. Its numbers come from
+  a deployment of the same image running this kit's code on an
+  alternate-weights build (the splice route in `docs/ARCHITECTURE.md`) under
+  the concurrent-serving tier of the speculative-decode section, with
+  `--long-prefill-token-threshold` at its manual alternate of 1024 (this
+  recipe ships 2048); the published bytes — the installer, its test and the
+  file they produce — were proven again at the desk on those bytes, and the
+  launcher wiring was checked without a boot. FIXLOG 48.
 - **2026-12 (v1.18.0 — the splice tool, hardened)** — `tools/splice-delta.py`
   and its desk test are replaced with a hardened version. The tool now
   checks the metadata files against the publisher's listing **before** it

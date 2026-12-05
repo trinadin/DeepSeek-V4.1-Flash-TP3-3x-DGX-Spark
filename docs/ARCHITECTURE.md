@@ -295,6 +295,41 @@ you made one (`~/.config/systemd/user/mem-floor-valve.service.d/`) and
 privileges (it does need `perl`) — `bash tools/test-mem-floor-valve.sh` — and
 is safe to run on a serving node.
 
+### The front end's ratchet: the tokenizer piece cache
+
+The reserve and the valve manage the margin; neither stops a process from
+eating it. One that did is the front end's own work. Every chat turn
+tokenizes the whole rendered prompt again, and an agent loop re-sends its
+history on every turn. The stock encode builds the complete result in the
+tokenizer's native backend first, and the process does not hand all of it
+back: a ratchet that steps with each long turn, on the node with the least to spare.
+
+`patches/ds41tokencache/` (on by default, `DS41_TOKENCACHE=1`) puts a bounded
+piece cache in front of that call. The tokenizer splits an input at its
+added-token occurrences and encodes the text between them independently, so
+each piece's ids are a pure function of its text; the kit caches them and
+cuts only at calibrated points. In a two-sided comparison on fresh boots,
+three sessions climbing to ~420K tokens grew the stock front end by roughly
+half a GiB at its peak and left it roughly two fifths of a GiB larger; with
+the cache the growth was roughly an eighth of a GiB and flat, token ids were
+identical to the stock encode on every prompt replayed, and a warm session's
+first token arrived sooner on every session measured. In the first six
+hours of one serving boot, about 96–98 % of prompt tokens came from the
+cache.
+Those figures come from a deployment of the same image on an
+alternate-weights build (the splice route) under the concurrent-serving
+tier, with `--long-prefill-token-threshold` at its manual alternate of
+1024 (this recipe ships 2048).
+
+The kit fails closed to the stock encode on any doubt — build proofs, a
+decline list, a sampled shadow verification — and logs nothing per call.
+[`patches/ds41tokencache/README.md`](../patches/ds41tokencache/README.md) has
+the mechanism, the knobs and the log lines.
+
+It removes one ratchet, not growth itself: with the cache on, a fresh boot's
+margin still fell by about one and a half GiB in its first six hours of
+traffic. Keep the reserve and the valve, and watch the margin (FIXLOG 48).
+
 ## The prefill step budget is the memory lever
 
 The knob that controls the prefill **memory** transient is not the chunk

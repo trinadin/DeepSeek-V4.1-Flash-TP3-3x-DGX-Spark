@@ -244,7 +244,7 @@ curl -s http://HEAD_IP:8600/v1/chat/completions \
 
 ## 11. Runtime kit log lines
 
-The boot installs five post-gate kits. Their install/self-check lines are
+The boot installs six post-gate kits. Their install/self-check lines are
 the only direct evidence that they armed; a stock boot can still pass every
 HTTP gate, which is how the v1.13.0 W3 regression slipped through. Run this
 after the first generation requests (the engram self-check latches on the
@@ -252,7 +252,7 @@ first plain and first spec batch):
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep -E \
-  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|DS41 host engram hash self-check PASSED'
+  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|\[ds41-fork\] tokenization piece cache installed|DS41 host engram hash self-check PASSED'
 ```
 
 Expected, one per armed kit:
@@ -263,6 +263,11 @@ Expected, one per armed kit:
 - `[ds41-fork] session-prefix pin installed`
 - `[ds41-fork] DSpark MTP buffer skipped`
 - `[ds41-fork] root fix installed + verify PASS (3/3 patched)`
+- `[ds41-fork] tokenization piece cache installed + golden test PASS (armed:
+  /tmp/ds41-tokencache.enabled)` — the piece cache is in. It proves the
+  kit is armed, not that requests reach it; the engagement line,
+  `DS41-TOKENCACHE serving: first call over …`, appears once a prompt of
+  20K characters or more has been served.
 - `DS41 host engram hash self-check PASSED on a plain batch` **and** `…
   on a spec batch` (the spec line appears once DSpark has run).
 
@@ -272,7 +277,7 @@ fell back after a self-check mismatch; look for `SELF-CHECK FAILED` in the
 boot directory (`~/ds41-flash-tp3/boots/<timestamp>/head.log`, or the
 legacy `/tmp/ds41-boot-head.log`). The shipped default is strict (a
 mismatch fails the boot), so the fallback path is opt-in. With the shipped
-defaults all five are on; a deliberate `DS41_*=0` makes the corresponding
+defaults all six are on; a deliberate `DS41_*=0` makes the corresponding
 line legitimately absent.
 
 ## Pass criteria

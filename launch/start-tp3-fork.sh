@@ -271,6 +271,7 @@ KIT_DIR="$(cd "$(dirname "$0")/tp3-kit" && pwd)"
 MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$PATCH_ROOT/ds41mtpbuf2}"
 ENGRAM_KIT_DIR="${ENGRAM_KIT_DIR:-$PATCH_ROOT/engram-host-hash}"
 ROOTFIX_KIT_DIR="${ROOTFIX_KIT_DIR:-$PATCH_ROOT/ds41-rootfix}"
+TOKENCACHE_KIT_DIR="${TOKENCACHE_KIT_DIR:-$PATCH_ROOT/ds41tokencache}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -540,6 +541,32 @@ if [ "${DS41_ROOTFIX:-1}" = "1" ]; then
     --verify --expect patched) || { printf '%s\n' "$_rf_verify"; exit 1; }
   printf '%s\n' "$_rf_verify"
   echo "[ds41-fork] root fix installed + verify PASS (3/3 patched)"
+fi
+
+# The tokenizer piece cache (patches/ds41tokencache/): every chat turn
+# encodes the whole rendered prompt, and an agent loop re-sends its history
+# each turn; the stock encode's transient working set is not handed back in
+# full, a ratchet on the node with the least to spare. The kit caches
+# piece -> ids at calibrated added-token cuts, token for token the stock
+# result. The wrapper source is patched at container start — AFTER the boot
+# gate has pinned the stock file and the /model volume is mounted (the
+# golden test tokenizes with the real /model tokenizer), and BEFORE the
+# server process imports the module. STRICT: install and the golden test
+# must both pass or the boot dies. Every boot comes up ARMED (the flag file
+# is created here); deleting the flag file disarms the running process
+# without a restart. Gated by DS41_TOKENCACHE (shipped 1); 0 = stock encode.
+if [ "${DS41_TOKENCACHE:-1}" = "1" ]; then
+  if [ ! -f /kit-tokencache/install.py ]; then
+    echo "[ds41-fork] DS41_TOKENCACHE=1 but /kit-tokencache/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-tokencache/install.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
+    --apply || exit 1
+  python3 /kit-tokencache/golden_test.py \
+    --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
+  : > "${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled}"
+  echo "[ds41-fork] tokenization piece cache installed + golden test PASS (armed: ${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled})"
 fi
 
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
@@ -872,6 +899,7 @@ run_args=(
   -v "${MTPBUF2_KIT_DIR}":/kit-mtpbuf2:ro \
   -v "${ENGRAM_KIT_DIR}":/kit-engram:ro \
   -v "${ROOTFIX_KIT_DIR}":/kit-rootfix:ro \
+  -v "${TOKENCACHE_KIT_DIR}":/kit-tokencache:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -930,6 +958,14 @@ run_args=(
   -e DS41_W3="${DS41_W3:-1}"
   -e PYTHONPATH="/kit-w3/engine-hook:/kit-w3"
   -e DS41_MTPBUF2="${DS41_MTPBUF2:-1}"
+  -e DS41_TOKENCACHE="${DS41_TOKENCACHE:-1}"
+  -e DS41_TOKENCACHE_MB="${DS41_TOKENCACHE_MB:-128}"
+  -e DS41_TOKENCACHE_FLAG="${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled}"
+  -e DS41_TOKENCACHE_VERIFY="${DS41_TOKENCACHE_VERIFY:-64}"
+  -e DS41_TOKENCACHE_VERIFY_EVERY="${DS41_TOKENCACHE_VERIFY_EVERY:-128}"
+  -e DS41_TOKENCACHE_VERIFY_MAXCHARS="${DS41_TOKENCACHE_VERIFY_MAXCHARS:-65536}"
+  -e DS41_TOKENCACHE_LOG_EVERY="${DS41_TOKENCACHE_LOG_EVERY:-4096}"
+  -e DS41_TOKENCACHE_LOG_SECONDS="${DS41_TOKENCACHE_LOG_SECONDS:-600}"
   -e DS41_ROOTFIX="${DS41_ROOTFIX:-1}"
   -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-2048}"
   -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"

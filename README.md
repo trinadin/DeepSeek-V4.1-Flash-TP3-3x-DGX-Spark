@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.18.0.** The recipe is one topology and one
+**This README describes v1.19.0.** The recipe is one topology and one
 serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
@@ -22,8 +22,8 @@ The shipped **serving profile** is tuned to stay up and stay interactive
 under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 (~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
 4096 deep-prefill layer** with a **2048 long-prefill threshold**, the
-**root-fix scheduler kit**, the **MTP hidden-buffer skip**, and FP8 attention
-internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
+**root-fix scheduler kit**, the **MTP hidden-buffer skip**, the
+**tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
 **~420 tok/s at 8 streams, ~470 at 16**, **~89 s for a cold ~350K
 prefill**, and **~1.8 s first token for a chat arriving beside it**. A cold
 boot loads weights in **~32 s**. The carded **decode-throughput** rows are
@@ -130,7 +130,7 @@ Two files are the load-bearing contract and worth reading before you run
 anything: `launch/start-tp3-fork.sh` (what boots a box) and
 `launch/tp3-kit/engine-identity.json` (what the boot is allowed to
 execute). The patch kits under `patches/` are the rest of the contract:
-`ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2` and
+`ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache` and
 `engram-host-hash` are installed by the bootstrap; `ds41mhc-tile` is an
 optional, manual kit (not wired at the shipped 4096 step).
 
@@ -205,12 +205,14 @@ needs Docker and the container log on the head, with no staged path.
 | Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
 | Model runner / KV layout / CUDA graphs | V2 / BLHNC / FULL_AND_PIECEWISE |
 | DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 160 MiB/rank allocation; default on (`DS41_MTPBUF2=1`) |
-| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
+| Tokenizer piece cache | `patches/ds41tokencache/` — no whole-prompt re-encode on every turn; roughly an eighth of a GiB of front-end growth over three long sessions, against roughly half a GiB stock (the posture measured is in the kit's README); default on (`DS41_TOKENCACHE=1`) |
+| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
 | Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 4096 step already selects the vendor tile) |
 
 ## Deep dives
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — memory floor and valve, prefill step,
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — memory floor, valve and the
+  tokenizer piece cache, prefill step,
   decode stack, transport, bring-up walls, hardware, engram, vision, speculative decode,
   alternate weights.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — served numbers, depth and concurrency,

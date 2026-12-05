@@ -6,7 +6,7 @@ FAILS ON OLD CODE by construction: the patched controller has
 settle_stale_prefill_reservations; the stock one raises AttributeError.
 
 Runs two ways:
-  in-container (boot STRICT + §2b): golden_test.py --vllm-root /usr/.../vllm
+  in-container (at boot, strict):   golden_test.py --vllm-root /usr/.../vllm
   desk:                            golden_test.py --module-path <patched compute_fairness.py>
 (the patched module imports only stdlib at module scope).
 
