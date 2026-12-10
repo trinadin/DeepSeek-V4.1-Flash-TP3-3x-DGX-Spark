@@ -16,6 +16,7 @@ engram host-hash, PYNCCL) on the three boxes. Instruments ran on the head
 | Prose decode, c8 | **136.50 tok/s** (5 reps, 132.77–140.30) |
 | Prose decode, c12 | **115.49 tok/s** (5 reps, 113.04–118.08); the shipped `MAX_NUM_SEQS=8` queues four streams, so c12 is below c8 by construction |
 | Deep fill, 350K nominal (~285K real tokens) | **80.3–80.8 s**, TTFT measured |
+| Arrival p50 beside that fill, **v1.22.0 posture** | **a few seconds** (measured 3.4–4.1 s beside two deep fills with `PAR_PREFILLS=2`; the pre-v1.22.0 rows above were carded at one prefill slot) |
 | Arrival p50 beside that fill | **1.48 s** (six small chats; 1.45–1.69 s) |
 | Abort repro | **3/3 PASS**, short-chat TTFT **1.17–1.22 s** |
 | Quality battery | **14/14 PASS** (constrained capability + distribution profile) |
@@ -27,6 +28,31 @@ is a queued class, not a second 8-stream reading. The fill figure is the
 probe's 350K **nominal** prompt (~285K real tokens by the probe's own
 calibration); the ~89 s value in the table below is the real-350K component
 receipt — do not compare the nominal and real figures directly.
+
+## The v1.22.0 posture, and what it moves
+
+v1.22.0 ships **two prefill slots** (`PAR_PREFILLS=2`) and the deep-fill chunk
+back at **4096** (the full step budget). The reason is mechanical: at one slot a
+chat arriving beside a deep fill could only enter by leaving room in the *same
+step*, which is why the earlier posture halved the chunk — a deep fill then paid
+about a tenth of its wall to keep arrivals fast. Two slots admit the arrival
+alongside instead, so the chunk goes back to full and the fill gets that tenth
+back.
+
+- Deep fill, real ~350K: **~76 s** — the figure this page has always named for
+  the unclipped point (against ~89 s at the half chunk, ~110 s at the 1024
+  threshold).
+- Arrival beside a running deep fill: **a few seconds** (3.4–4.1 s measured
+  beside two deep fills), against ~1.5 s at the half chunk with one slot, and
+  the whole fill at no clip.
+- A larger step budget (`MAX_NUM_BATCHED_TOKENS` 8192 with the pair moved
+  together) was measured and **rejected**: with the clip at 4096 one request
+  cannot use more per step, so it bought no fill time, doubled the arrival wait
+  and cost ~5 % of the KV pool.
+
+The rows above are the v1.17.1 card at the earlier posture; the two lines this
+section names are the measured deltas from the same probe on the same image, and
+a full card at the v1.22.0 posture is the next round.
 
 ## Served numbers
 

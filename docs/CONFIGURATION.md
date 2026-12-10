@@ -29,7 +29,8 @@ KV_CACHE_MEMORY_BYTES=4.8g         # the serving profile's ~4.8 GiB pin
 GMU=0.85
 CTX=1048576
 SPEC_CFG='{"method":"dspark","num_speculative_tokens":5,"draft_tensor_parallel_size":3,"draft_sample_method":"greedy","rejection_sample_method":"block"}'
-PAR_PREFILLS=1                     # serialized prefills keep decode batches pure (FIXLOG 19)
+PAR_PREFILLS=2                     # two prefill slots: a chat arriving beside a deep
+                                   # fill prefills alongside it (v1.22.0, FIXLOG 51)
 PREFILL_COMPUTE_SHARE=0.2          # decode-under-prefill share (FIXLOG 16)
 PREFILL_TOKENS_PER_STEP=4096       # the shipped deep-prefill layer (paired)
 EXTRA_SERVE_ARGS='--long-prefill-token-threshold 2048 --mm-processor-cache-gb 0.5'
@@ -48,15 +49,23 @@ DS41_MTPBUF2=1                     # skip the unused DSpark MTP hidden buffer
                                    # (160 MiB/rank; patches/ds41mtpbuf2/)
 DS41_TOKENCACHE=1                  # tokenizer piece cache: no whole-prompt
                                    # re-encode each turn (patches/ds41tokencache/)
+DS41_TRIM=1                        # idle trim: the API server hands back the
+                                   # pages a long chat's tokenizer freed
+                                   # (patches/ds41trim/); 0 = stock allocator
+DS41_TRIM_FORCE_S=120              # 0 = trim only after a quiet spell; >0 also
+                                   # trims at most this often beside traffic
+DS41_TRIM_FORCE_MAX_RUNNING=2      # ... while at most this many requests run
 DS41_W3=1                          # coded expert scales + loader hook
                                    # (patches/ds41-w3/); 0 = stock kernels
 DS41_PIN=1                         # session-prefix pin (patches/ds41-pin/);
                                    # 0 = stock recycling
 DS41_ROOTFIX=1                     # settle stale prefill reservations
                                    # (patches/ds41-rootfix/); 0 = stock scheduler
-VLLM_DS41_BOOST_CHUNK_TOKENS=2048  # root-fix R8 input; matches the 2048
-                                   # threshold. If you move the threshold to
-                                   # 1024, set this to 1024 too.
+VLLM_DS41_BOOST_CHUNK_TOKENS=4096  # root-fix R8 input: the most tokens of a
+                                   # deep fill one step may take. 4096 = the full
+                                   # step budget, affordable because PAR_PREFILLS=2
+                                   # admits arrivals alongside (v1.22.0, FIXLOG 51);
+                                   # 2048 was the one-slot posture's admission price.
 DS41_ENGRAM_HOST_HASH=1            # host-side engram hash; the launcher
                                    # installs patches/engram-host-hash/ after
                                    # the boot gate; 0 = stock GPU hash path

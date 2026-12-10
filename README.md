@@ -12,7 +12,11 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.19.0.** The recipe is one topology and one
+**This README describes v1.19.0.** v1.21.0 adds one kit, the front end's idle trim
+(`patches/ds41trim/`, shipped on); v1.22.0 ships two prefill slots and takes the deep fill
+back to the full chunk (~85 → ~76 s, arrivals still a few seconds). See the changelog, the
+kit's README and [Benchmarks](docs/BENCHMARKS.md#the-v1220-posture-and-what-it-moves).
+v1.20.0's front-end move stayed an experiment. The recipe is one topology and one
 serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
@@ -21,18 +25,78 @@ Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
 The shipped **serving profile** is tuned to stay up and stay interactive
 under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 (~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
-4096 deep-prefill layer** with a **2048 long-prefill threshold**, the
+4096 deep-prefill layer** with a **2048 long-prefill threshold** and **two
+parallel prefill slots** (v1.22.0), the
 **root-fix scheduler kit**, the **MTP hidden-buffer skip**, the
 **tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
-**~420 tok/s at 8 streams, ~470 at 16**, **~89 s for a cold ~350K
-prefill**, and **~1.8 s first token for a chat arriving beside it**. A cold
-boot loads weights in **~32 s**. The carded **decode-throughput** rows are
+**~420 tok/s at 8 streams, ~470 at 16**, **~76 s for a cold ~350K
+prefill**, and **a few seconds of first token for a chat arriving beside it**. A cold
+boot loads weights in **~32 s**. **v1.20.0** is an experiment documented below, not
+the shipped posture: moving the chat front end to a worker bought about 2.8 GiB of
+head headroom but cost the 400K prompt **3.7x** (514.9 s against 138.1 s) and
+token-level streaming (one final chunk); it was reverted, and the stock chat on the
+head is the shipped posture. The carded **decode-throughput** rows are
 measured on the reference configuration — the shipped profile **with the
 optional one-shot transport armed** — not on a stock PYNCCL boot; [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)
 gives those deltas. Memory, deep-prefill and arrival rows are not
 transport-sensitive (sparknet leaves prefill-sized collectives on NCCL). (FIXLOG
 27 for the memory pairing: cap `MAX_NUM_BATCHED_TOKENS`, not the chunk, and
 the concurrent cold-prefill transient halves while the solo speed stays.)
+
+## The v1.20.0 front-end experiment (reverted)
+
+The v1.20.0 topology keeps the three-box ring and adds no fourth machine. The
+head runs the engine with `--enable-scale-out` and its stock chat endpoints as a
+fallback; the second Spark runs two small containers beside its engine rank:
+
+| piece | where | bound |
+|---|---|---|
+| render server (chat template → token ids, tokenizer piece cache, parsers) | worker | 2.5 GB memory cap |
+| OpenAI bridge (chat completions ↔ token-in/token-out; one final parsed chunk) | worker | 1 GB memory cap |
+| authenticated relay | head | unchanged |
+
+The render server must be started with `--enable-auto-tool-choice
+--tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41`; without them the
+parsers leave the model's reasoning text in `content`. With a parser configured the
+render server's **streaming** derender is not implemented (501); the bridge therefore
+accumulates the engine's token ids and calls the **non-streaming** derender once at the
+end, emitting a single `chat.completion.chunk` with `content`, `reasoning_content` and
+tool calls. A streaming client works; it does not get per-token TTFT. The stream gate
+must require a `delta` and reject an `error` — an error-only stream also ends in
+`[DONE]`.
+
+**Why it was tried and why it was reverted.** The head's chat API-server front end
+grows across a long agent session (roughly 1.5 → 3.5 GB) and has twice reached a
+head whose true headroom was near zero. Moving it off the head took that growth off
+the ~1.2 GiB margin; the worker paid a bounded ~1.1 GiB and the head margin rose to
+about 2.8 GiB. But the price was two regressions the lane would not keep: the
+engine's non-streaming token-in prefill made a 400K prompt **3.7x** slower (514.9 s
+against the head stock chat's 138.1 s) and the bridge could only emit **one final
+parsed chunk**, not token-level streaming (the render server's streaming derender is
+501 with a parser). The front end was therefore reverted; the stock chat on the head
+is the shipped posture, and the memory work continues in place with the sparse-64
+and allocator levers. The experiment's receipts are the v23 window and the head
+stock-chat probe; the tokenizer piece cache remains installed in both paths.
+
+**The price, attributed.** A 400K-token chat through the bridge took **514.9 s**
+(HTTP 200) on the full receipt, against **~89 s for a cold ~350K prefill** on the
+pre-v1.20 profile. The bridge's own log places the time: the render is 0.8 s, the
+derender 0.03 s, and the engine's non-streaming token-in call is **514.0 s**. The same
+400,031-token prompt through the head's **stock chat** path takes **138.1 s** — the
+token-in path is **3.7x** the stock chat path — and costs **169 MiB** of head headroom
+(true headroom 2,884 → 2,715 MiB). The render, derender and transport are not the
+problem; the engine's token-in prefill is. The open fix is a **hybrid bridge** that
+routes long prompts to the head's stock chat and keeps short prompts on the worker; it
+is not shipped here because it needs its own receipt. The 1M context works and the
+short-prompt path is unchanged. Read this before choosing the topology for a
+long-prompt-heavy workload.
+
+**What v1.20.0 does not change.** The shipped speculative depth, sequence cap,
+long-prefill threshold and transport remain those of v1.19.0 (k=5, 8 sequences,
+threshold 2048, stock PYNCCL default with the one-shot transport as the documented
+opt-in). A deployment that runs the k=3 / 12-sequence / threshold-1024 posture and
+the armed transport is a documented alternate; this recipe's carded rows stay on the
+shipped posture.
 
 **What this recipe is — and is not.** It is a single-lane, single-model
 serving recipe (one or more aliases) for three GB10 Sparks on one cable per RoCE pair. It is not

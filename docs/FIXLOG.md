@@ -113,3 +113,97 @@ here so they are not carried forward again:
 | Engram auto-prefetch | The engine's precondition is that the checkpoint fits inside 90% of the memory AVAILABLE AT LOAD TIME. Even on an idle box that is 90% of ~121 GiB of unified memory — ~109 GiB — and this model's checkpoint is well over it, on any filesystem. The posture this recipe already runs (`--engram-config '{"cpu_offload":false,"table_memory":"disk"}'`) is the answer. The open question is not the prefetch but whether a smaller checkpoint exists |
 | A wider chunked-prefill batch width | Raising `MAX_NUM_BATCHED_TOKENS` to 16384 killed both worker ranks during the compile phase (row 9 above). More compile workers is not the fix — it increases the very memory spike that killed them — and a persistent compile cache is an experiment for another day, not a change to make here |
 
+## 49. The chat front end on a worker (v1.20.0 — experiment, reverted)
+
+The head's chat API-server process grows across a long agent session — roughly 1.5
+to 3.5 GB — and twice it reached a head whose true headroom was near zero, where the
+kernel killed the process. The engine and the KV pool were healthy. This release
+moves the chat front end off the head, with no fourth machine:
+
+- the head keeps the engine with `--enable-scale-out` and its stock chat endpoints
+  as a fallback;
+- the second Spark runs a render server (2.5 GB cap, tokenizer piece cache,
+  `--enable-auto-tool-choice --tool-call-parser deepseek_v41 --reasoning-parser
+  deepseek_v41`) and the OpenAI bridge (1 GB cap); the authenticated relay points at
+  the bridge. The experiment was reverted: the engine's non-streaming token-in
+  prefill made a 400K prompt 3.7x slower (514.9 s against the stock chat's 138.1 s)
+  and the bridge emitted one final parsed chunk rather than token-level streaming;
+- the render server's **streaming** derender is not implemented with a parser (501),
+  so the bridge accumulates the engine's token ids and calls the **non-streaming**
+  derender once at the end, emitting one final parsed chunk with `content`,
+  `reasoning_content` and tool calls. A streaming client works; it does not get
+  per-token TTFT;
+- the stream gate requires a `delta` and rejects an `error`, because an error-only
+  stream also ends in `[DONE]`.
+
+Read after adoption: head true headroom about 1.2 GiB; worker available about
+3.3 GiB with the engine plus the two sidecars (~1.1 GiB). **The price:** a 400K-token
+chat through the bridge took 514.9 s (HTTP 200), against about 89 s for a cold ~350K
+prefill on the previous profile. The bridge's log attributes it: the render 0.8 s, the
+derender 0.03 s, the engine's non-streaming token-in call 514.0 s. The same
+400,031-token prompt through the head's stock chat path takes 138.1 s — the token-in
+path is 3.7x the stock chat path — and costs 169 MiB of head headroom (true headroom
+2,884 → 2,715 MiB). The open fix is a hybrid bridge (long prompts to the head stock,
+short to the worker); it needs its own receipt. The shipped speculative depth,
+sequence cap, long-prefill threshold and transport are unchanged.
+
+## 50. The front end's idle trim (v1.21.0)
+
+**Symptom.** On a node with a few hundred MiB of true headroom, the API server grew by
+more than a GiB across a day of long conversations and twice reached the point where the
+out-of-memory killer took it — the front end, not the engine. The growth was not a leak
+in the request lifecycle: the request tracker, the output processor and the chat
+generator all release per-request state when a stream ends, and the tokenizer caches are
+bounded. The pages a long chat's tokenizer frees are simply kept by the C library, and
+nothing returns them to the kernel until the process exits.
+
+**Fix.** `patches/ds41trim/`: two files in site-packages and a `.pth`, no source patching.
+A daemon thread in the API server process (pid 1; the engine core and the workers are
+children and stay out) polls the engine's own running-request count in-process and calls
+`malloc_trim(0)` after a quiet spell. Because an agent loop's turns arrive every few
+seconds and rarely leave a quiet half-minute, an optional forced path trims at most every
+`DS41_TRIM_FORCE_S` seconds while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests are in
+flight. Each line of the kit's log reports the MiB returned and the milliseconds the
+allocator lock was held.
+
+**Evidence.** Two boots in one window, the same requests in the same order. The front end
+settled about 340 MiB smaller (1,860 → 1,520 MiB), all engine processes about 340 MiB
+smaller, and the box about 340 MiB better on available memory; the trims returned about
+1.7 GiB of dead pages over the window in seven calls (median about 240 MiB, the largest
+about 630 MiB right after a four-way deep fill). Price unchanged: a solo deep fill 85.5 s
+against 85.5 s, the single-stream card 1.03x and 0.97x on its two arms, quality 14 of 14
+on both boots, streaming untouched. A later probe under continuous long-prompt traffic
+recorded three forced trims returning 112-115 MiB each, holding the allocator 12-14 ms
+(roughly 65-220 us per MiB returned).
+
+**Caveats.** glibc only; the kit is inert on an allocator without `malloc_trim` (the
+golden test warns rather than failing). It returns freed pages, so it cannot help a
+process whose memory is live rather than freed. `DS41_TRIM=0` disables it.
+
+## 51. Two prefill slots (v1.22.0)
+
+**Symptom.** A chat arriving beside a running deep prefill waited the whole prefill (~76 s
+beside a 350K context). The fix in v1.17.0 was to clip a deep fill's per-step chunk to
+2048 so a newcomer could ride the residual step budget — arrivals fell to ~1.5 s and the
+deep fill rose to ~89 s. The trade was paid on every long prompt to protect a rare event.
+
+**Fix.** `PAR_PREFILLS=2` with the chunk back at 4096. Two prefill slots let the arrival
+prefill *alongside* the running fill instead of inside its step, so the clip no longer has
+to leave room and the fill keeps its tenth.
+
+**Evidence.** Same image, same probe, one variable per boot: deep fill **85.5 → 76.5 s**;
+arrival beside two deep fills **3.98 s** (it was 90.97 s at two slots and a full chunk on
+PAR=1, and ~1.5 s at one slot with the half chunk); headroom trough 886 → **1,414 MiB**;
+quality 14/14 both boots; four waves' walls unchanged (102.4 → 102.7–103.0 s), so the
+concurrency the second slot adds costs nothing measurable. A 30-minute soaped run at three
+concurrent deep fills held a 925 MiB trough with 36/36 requests and +0.8 % wall drift.
+
+**Rejected with it.** `MAX_NUM_BATCHED_TOKENS` 8192 (`PREFILL_TOKENS_PER_STEP` 8192): fill
+76.4 s (no gain), arrival 7.98 s, KV pool 5,090,226 → 4,847,195 tokens. With the clip at
+4096 one request cannot use more per step; the budget only admits a second request's chunks,
+which is what `PAR_PREFILLS=2` already does — and the step workspace is reserved out of the
+KV pool.
+
+**Caveat.** The chunk at 4096 is now the binding constraint on a single request's prefill
+step. Raising it (with a matching budget) is a capacity trade — several hundred thousand KV
+tokens for an unknown single-digit gain — and has not been measured.

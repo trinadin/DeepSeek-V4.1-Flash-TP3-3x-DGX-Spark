@@ -1,4 +1,55 @@
+- **2026-12 (v1.20.0 — the chat front end on a worker, EXPERIMENT, reverted)** — the three-box ring
+  gains no fourth machine; the head keeps the engine with `--enable-scale-out` and
+  its stock chat endpoints as a fallback, and the second Spark runs a render server
+  (2.5 GB cap, tokenizer cache, `deepseek_v41` reasoning/tool parsers) and the OpenAI
+  bridge (1 GB cap). The head's chat API-server growth (roughly 1.5 → 3.5 GB across a
+  long session; twice it reached a head with near-zero true headroom) no longer sits
+  on the ~1.2 GiB margin; the worker carries ~1.1 GiB of bounded sidecars and leaves
+  about 3.3 GiB available. The bridge's streaming uses the render server's
+  non-streaming derender once at the end (its streaming derender is 501 with a
+  parser), so a streaming client gets one parsed final chunk rather than per-token
+  TTFT. **The price: a 400K-token chat through the bridge took 514.9 s**, against
+  ~89 s for a cold ~350K prefill on the previous profile; the bridge's log attributes
+  it — the render 0.8 s, the derender 0.03 s, the engine's non-streaming token-in call
+  514.0 s — and the same prompt through the head's stock chat takes 138.1 s (3.7x;
+  169 MiB of headroom), so the open fix is a hybrid route for long prompts, not yet
+  shipped. The shipped speculative depth, sequence cap,
+  long-prefill threshold and transport are unchanged from v1.19.0. The stream gate
+  now requires a `delta` and rejects an `error` (an error-only stream also ends in
+  `[DONE]`), and Mac-side tests of the worker service go through the head tunnel.
+  FIXLOG 49. **Status: reverted.** The head stock chat is the shipped posture; the
+  experiment is kept for its receipts (the 2.8 GiB margin, the 3.7x long-prompt price,
+  the one-chunk stream).
+
 # Changelog — ds41-flash-tp3
+
+- **2026-12 (v1.22.0 — two prefill slots, and the deep fill's tenth back)** — the shipped profile
+  now runs `PAR_PREFILLS=2` with the deep-fill chunk at **4096** (the full step budget), replacing
+  one prefill slot with the chunk at 2048. The mechanism: at one slot a chat arriving beside a
+  running deep fill could only be admitted by leaving room in the same step, so the chunk was
+  halved and the fill paid for it — about 85.5 s against 76.5 s on a real ~350K prompt. Two slots
+  admit the arrival alongside instead: on the reference stack, same image and probe, the fill
+  went **85.5 → 76.5 s** while an arrival beside two deep fills stayed at **3.4–4.1 s**, the
+  headroom trough improved (886 → 1,414 MiB) and quality stayed 14 of 14 on both boots. A larger
+  step budget (`MAX_NUM_BATCHED_TOKENS` 8192 with `PREFILL_TOKENS_PER_STEP` moved with it) was
+  measured and **rejected**: with the clip at 4096 a single request cannot use more per step, so
+  it bought no fill time, doubled the arrival wait and cost ~5 % of the KV pool. The idle-trim kit
+  from v1.21.0 is unchanged and still shipped on. FIXLOG 51.
+
+- **2026-12 (v1.21.0 — the front end's idle trim)** — one new kit, `patches/ds41trim/`, shipped on
+  (`DS41_TRIM=1`). The front end keeps the pages a long chat's tokenizer frees; on this box that
+  ratcheted the API server by more than a GiB over a day of long conversations against a margin of
+  a few hundred MiB, and the out-of-memory killer twice took the front end. A pid-1 thread now calls
+  `malloc_trim(0)` after a quiet spell, and — for the agent loop, whose turns arrive every few seconds
+  and never leave a quiet half-minute — at most every `DS41_TRIM_FORCE_S` seconds while at most two
+  requests are in flight. It logs the MiB returned and the milliseconds the allocator was held; in a
+  two-boot comparison on the same requests the front end settled about **340 MiB smaller**, the box had
+  about **340 MiB more available memory**, and the trims returned roughly **1.7 GiB** of dead pages over
+  one window (median ~240 MiB, the largest ~630 MiB right after a four-way deep fill). The price does
+  not move: a solo deep fill was **1.00×**, the single-stream card 1.03× and 0.97× on its two arms,
+  quality 14 of 14 both boots, and the streaming path is untouched because nothing on it changed.
+  The kit is inert on an allocator without `malloc_trim` (jemalloc, mimalloc), where the allocator's
+  own decay does the same work. `DS41_TRIM=0` disables it. FIXLOG 50.
 
 - **2026-12 (v1.19.0 — the tokenizer piece cache)** — one new kit,
   `patches/ds41tokencache/`, on by default (`DS41_TOKENCACHE=1`). Every

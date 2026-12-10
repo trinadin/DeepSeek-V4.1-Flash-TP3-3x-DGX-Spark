@@ -174,7 +174,7 @@ LIMIT_MM="${LIMIT_MM:-$LIMIT_MM_DEFAULT}"               # vision: images per pro
 # token. Counts above 1 require the policy knob below (engine-side
 # validation) and were the retired capacity form's posture — FIXLOG
 # 19-21.
-PAR_PREFILLS="${PAR_PREFILLS:-1}"
+PAR_PREFILLS="${PAR_PREFILLS:-2}"
 PREFILL_POLICY="${PREFILL_POLICY:-decode-aware}"
 # Decode-under-prefill share — KEEP (measured 2026-11): 0.2 static + 4096/step cap;
 # see the bootstrap comment for the measured why. Empty ("") = legacy behavior:
@@ -272,6 +272,7 @@ MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$PATCH_ROOT/ds41mtpbuf2}"
 ENGRAM_KIT_DIR="${ENGRAM_KIT_DIR:-$PATCH_ROOT/engram-host-hash}"
 ROOTFIX_KIT_DIR="${ROOTFIX_KIT_DIR:-$PATCH_ROOT/ds41-rootfix}"
 TOKENCACHE_KIT_DIR="${TOKENCACHE_KIT_DIR:-$PATCH_ROOT/ds41tokencache}"
+TRIM_KIT_DIR="${TRIM_KIT_DIR:-$PATCH_ROOT/ds41trim}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -567,6 +568,26 @@ if [ "${DS41_TOKENCACHE:-1}" = "1" ]; then
     --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
   : > "${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled}"
   echo "[ds41-fork] tokenization piece cache installed + golden test PASS (armed: ${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled})"
+fi
+
+# The idle trim (patches/ds41trim/): the API server builds a tokenizer working set of
+# several vectors per token on every long chat and glibc keeps the freed pages; nothing
+# hands them back until the process exits, so a day of long conversations ratchets the
+# front end against a margin of a few hundred MiB. A pid-1 thread calls malloc_trim(0)
+# after a quiet spell (and, with DS41_TRIM_FORCE_S, at most that often beside traffic),
+# logging the MiB returned and the milliseconds the lock was held. Two files in
+# site-packages and no source patching; the engine core and the workers are children
+# (pid != 1) and do nothing. STRICT: install and the golden test must both pass.
+# Gated by DS41_TRIM (shipped 1); 0 disables it. Inert on an allocator without
+# malloc_trim (jemalloc, mimalloc) — the golden test says so and does not fail.
+if [ "${DS41_TRIM:-1}" = "1" ]; then
+  if [ ! -f /kit-trim/install.py ]; then
+    echo "[ds41-fork] DS41_TRIM=1 but /kit-trim/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-trim/install.py --apply || exit 1
+  python3 /kit-trim/golden_test.py || exit 1
+  echo "[ds41-fork] idle trim installed + golden test PASS (API server only, pid gate)"
 fi
 
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
@@ -900,6 +921,7 @@ run_args=(
   -v "${ENGRAM_KIT_DIR}":/kit-engram:ro \
   -v "${ROOTFIX_KIT_DIR}":/kit-rootfix:ro \
   -v "${TOKENCACHE_KIT_DIR}":/kit-tokencache:ro \
+  -v "${TRIM_KIT_DIR}":/kit-trim:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -967,7 +989,7 @@ run_args=(
   -e DS41_TOKENCACHE_LOG_EVERY="${DS41_TOKENCACHE_LOG_EVERY:-4096}"
   -e DS41_TOKENCACHE_LOG_SECONDS="${DS41_TOKENCACHE_LOG_SECONDS:-600}"
   -e DS41_ROOTFIX="${DS41_ROOTFIX:-1}"
-  -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-2048}"
+  -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-4096}"
   -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"
   -e VLLM_DS41_TTFT_BOOST="${VLLM_DS41_TTFT_BOOST:-0}"
   -e VLLM_DS41_TTFT_BOOST_MIN_TOKENS="${VLLM_DS41_TTFT_BOOST_MIN_TOKENS:-32768}"

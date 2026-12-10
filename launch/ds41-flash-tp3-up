@@ -360,7 +360,7 @@ do_warm() {
   say "warm: one plain and one spec-shaped request, then kit markers"
   on "$SPARK_HEAD" "
     CONTAINER_NAME='$CONTAINER_NAME'
-    rootfix_on='$DS41_ROOTFIX'; w3_on='$DS41_W3'; pin_on='$DS41_PIN'; mtp_on='$DS41_MTPBUF2'; engram_on='$DS41_ENGRAM_HOST_HASH'; tokencache_on='${DS41_TOKENCACHE:-1}'
+    rootfix_on='$DS41_ROOTFIX'; w3_on='$DS41_W3'; pin_on='$DS41_PIN'; mtp_on='$DS41_MTPBUF2'; engram_on='$DS41_ENGRAM_HOST_HASH'; tokencache_on='${DS41_TOKENCACHE:-1}'; trim_on='${DS41_TRIM:-1}'
     for body in \
       '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ready.\"}],\"max_tokens\":8,\"temperature\":0}' \
       '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Count from 1 to 20.\"}],\"max_tokens\":64,\"temperature\":0}'; do
@@ -371,13 +371,14 @@ do_warm() {
     done
     echo 'warm: requests OK'
     logs=\$(docker logs $CONTAINER_NAME 2>&1 || true)
-    for marker in '\[ds41-w3\] runtime installed' '\[ds41-w3\] self-check PASS' '\[ds41-fork\] session-prefix pin installed' '\[ds41-fork\] DSpark MTP buffer skipped' '\[ds41-fork\] root fix installed' '\[ds41-fork\] tokenization piece cache installed' 'DS41 host engram hash self-check PASSED'; do
+    for marker in '\[ds41-w3\] runtime installed' '\[ds41-w3\] self-check PASS' '\[ds41-fork\] session-prefix pin installed' '\[ds41-fork\] DSpark MTP buffer skipped' '\[ds41-fork\] root fix installed' '\[ds41-fork\] tokenization piece cache installed' '\[ds41-fork\] idle trim installed' 'DS41 host engram hash self-check PASSED'; do
       case \"\$marker\" in
         *ds41-w3*) [ \"\$w3_on\" = 1 ] || continue ;;
         *session-prefix*) [ \"\$pin_on\" = 1 ] || continue ;;
         *MTP*) [ \"\$mtp_on\" = 1 ] || continue ;;
         *root\ fix*) [ \"\$rootfix_on\" = 1 ] || continue ;;
         *tokenization*) [ \"\$tokencache_on\" = 1 ] || continue ;;
+        *idle\ trim*) [ \"\$trim_on\" = 1 ] || continue ;;
         *engram*) [ \"\$engram_on\" = 1 ] || continue ;;
       esac
       printf '%s\n' \"\$logs\" | grep -q \"\$marker\" || { echo \"warm: MISSING \$marker\"; exit 1; }
@@ -413,7 +414,7 @@ do_doctor() {
   else
     echo '  WARN: the long-prefill threshold is neither 1024 nor 2048'
   fi
-  for k in ds41-rootfix ds41-pin ds41-w3 ds41mtpbuf2 ds41tokencache engram-host-hash ds41mhc-tile; do
+  for k in ds41-rootfix ds41-pin ds41-w3 ds41mtpbuf2 ds41tokencache ds41trim engram-host-hash ds41mhc-tile; do
     [ -d "$SCRIPT_DIR/../patches/$k" ] || { echo "  FAIL: patches/$k is missing"; fail=1; }
   done
   [ -f "$SCRIPT_DIR/../tools/kit-md5.py" ] || { echo '  FAIL: tools/kit-md5.py is missing'; fail=1; }
