@@ -1,26 +1,3 @@
-- **2026-12 (v1.20.0 — the chat front end on a worker, EXPERIMENT, reverted)** — the three-box ring
-  gains no fourth machine; the head keeps the engine with `--enable-scale-out` and
-  its stock chat endpoints as a fallback, and the second Spark runs a render server
-  (2.5 GB cap, tokenizer cache, `deepseek_v41` reasoning/tool parsers) and the OpenAI
-  bridge (1 GB cap). The head's chat API-server growth (roughly 1.5 → 3.5 GB across a
-  long session; twice it reached a head with near-zero true headroom) no longer sits
-  on the ~1.2 GiB margin; the worker carries ~1.1 GiB of bounded sidecars and leaves
-  about 3.3 GiB available. The bridge's streaming uses the render server's
-  non-streaming derender once at the end (its streaming derender is 501 with a
-  parser), so a streaming client gets one parsed final chunk rather than per-token
-  TTFT. **The price: a 400K-token chat through the bridge took 514.9 s**, against
-  ~89 s for a cold ~350K prefill on the previous profile; the bridge's log attributes
-  it — the render 0.8 s, the derender 0.03 s, the engine's non-streaming token-in call
-  514.0 s — and the same prompt through the head's stock chat takes 138.1 s (3.7x;
-  169 MiB of headroom), so the open fix is a hybrid route for long prompts, not yet
-  shipped. The shipped speculative depth, sequence cap,
-  long-prefill threshold and transport are unchanged from v1.19.0. The stream gate
-  now requires a `delta` and rejects an `error` (an error-only stream also ends in
-  `[DONE]`), and Mac-side tests of the worker service go through the head tunnel.
-  FIXLOG 49. **Status: reverted.** The head stock chat is the shipped posture; the
-  experiment is kept for its receipts (the 2.8 GiB margin, the 3.7x long-prompt price,
-  the one-chunk stream).
-
 # Changelog — ds41-flash-tp3
 
 - **2026-12 (v1.22.0 — two prefill slots, and the deep fill's tenth back)** — the shipped profile
@@ -50,6 +27,29 @@
   quality 14 of 14 both boots, and the streaming path is untouched because nothing on it changed.
   The kit is inert on an allocator without `malloc_trim` (jemalloc, mimalloc), where the allocator's
   own decay does the same work. `DS41_TRIM=0` disables it. FIXLOG 50.
+
+- **2026-12 (v1.20.0 — the chat front end on a worker, EXPERIMENT, reverted)** — the three-box ring
+  gains no fourth machine; the head keeps the engine with `--enable-scale-out` and
+  its stock chat endpoints as a fallback, and the second Spark runs a render server
+  (2.5 GB cap, tokenizer cache, `deepseek_v41` reasoning/tool parsers) and the OpenAI
+  bridge (1 GB cap). The head's chat API-server growth (roughly 1.5 → 3.5 GB across a
+  long session; twice it reached a head with near-zero true headroom) no longer sits
+  on the ~1.2 GiB margin; the worker carries ~1.1 GiB of bounded sidecars and leaves
+  about 3.3 GiB available. The bridge's streaming uses the render server's
+  non-streaming derender once at the end (its streaming derender is 501 with a
+  parser), so a streaming client gets one parsed final chunk rather than per-token
+  TTFT. **The price: a 400K-token chat through the bridge took 514.9 s**, against
+  ~89 s for a cold ~350K prefill on the previous profile; the bridge's log attributes
+  it — the render 0.8 s, the derender 0.03 s, the engine's non-streaming token-in call
+  514.0 s — and the same prompt through the head's stock chat takes 138.1 s (3.7x;
+  169 MiB of headroom), so the open fix is a hybrid route for long prompts, not yet
+  shipped. The shipped speculative depth, sequence cap,
+  long-prefill threshold and transport are unchanged from v1.19.0. The stream gate
+  now requires a `delta` and rejects an `error` (an error-only stream also ends in
+  `[DONE]`), and Mac-side tests of the worker service go through the head tunnel.
+  FIXLOG 49. **Status: reverted.** The head stock chat is the shipped posture; the
+  experiment is kept for its receipts (the 2.8 GiB margin, the 3.7x long-prompt price,
+  the one-chunk stream).
 
 - **2026-12 (v1.19.0 — the tokenizer piece cache)** — one new kit,
   `patches/ds41tokencache/`, on by default (`DS41_TOKENCACHE=1`). Every
@@ -81,6 +81,7 @@
   recipe ships 2048); the published bytes — the installer, its test and the
   file they produce — were proven again at the desk on those bytes, and the
   launcher wiring was checked without a boot. FIXLOG 48.
+
 - **2026-12 (v1.18.0 — the splice tool, hardened)** — `tools/splice-delta.py`
   and its desk test are replaced with a hardened version. The tool now
   checks the metadata files against the publisher's listing **before** it
@@ -101,11 +102,13 @@
   corrected with it (the desk test is run with `python3`, not `bash`; a
   candidate-tensor count is stated as the upper bound it is). No serving
   setting changed.
+
 - **2026-12 (v1.17.1 — the public card lands)** — documentation-only patch:
   the shipped v1.17.0 configuration was booted on the three boxes and carded
   (c1/c4/c8/c12 prose, deep-fill wall, arrival, abort repro, quality). No
   setting changed. The card is in `docs/BENCHMARKS.md`; `docs/KNOWN-ISSUES.md`
   no longer calls the 2048/root-fix numbers component receipts.
+
 - **2026-11 (v1.17.0 — one posture, chosen and made operable)** — the
   shipped long-prefill threshold moves from 1024 to **2048**: a cold ~350K
   fill falls from ~110 s to **~89 s**, arrivals land at **~1.8 s**
@@ -117,6 +120,7 @@
   fabric check; workers-first graceful stop; one-stream staging with
   `KIT-MD5` and staged tools/docs; and the L2-persistence claim scoped to
   its actual evidence. FIXLOG 44–47.
+
 - **2026-11 (v1.16.0 — the read-through)** — a full recipe audit. The
   engram host-hash kit is now installed by the bootstrap (it had been
   advertised as part of the profile while the launcher only forwarded its
@@ -127,6 +131,7 @@
   unwired; and the operations, security, stop/restart and rollback gaps are
   closed in `docs/OPERATIONS.md`. FIXLOG 42–43 record the two substantive
   misses.
+
 - **2026-11 (v1.15.1 — the W3 kit gets its loader-side hook)** — one fix,
   seen on v1.13.0: with the shipped `DS41_W3=1`, every
   request returned garbage while `DS41_W3=0` was correct, and every boot gate
@@ -141,6 +146,7 @@
   `max_num_batched_tokens` are updated to the shipped k=5/4096 profile
   (they still read `None`/8192 from an older posture). `DS41_W3=0` remains
   the stock fallback.
+
 - **2026-11 (v1.15.0 — the unused MTP hidden buffer is skipped)** — one
   new kit, `patches/ds41mtpbuf2/`, on by default (`DS41_MTPBUF2=1`).
   DSpark drafts from the target's auxiliary hidden states; the target-side
@@ -154,6 +160,7 @@
   cross-boot free-memory reading. `DS41_MTPBUF2=0` restores the stock
   allocation and runner. `0`/`1` is the whole switch; the kit needs the
   runner fallback, so `0` is the only safe way to run stock.
+
 - **2026-11 (v1.14.1 — the valve's exception is withdrawn)** —
   one change, undoing v1.14.0's. A node running that valve froze and
   was rebooted. Through an afternoon of long-prompt traffic its margin
@@ -175,6 +182,7 @@
   stand. Not fixed by this release: the API server's growth under
   long-prompt traffic, and the margin of the node that carries it
   (FIXLOG 36, 39).
+
 - **2026-11 (v1.14.0 — the valve keeps trying at the lowest margins; its
   one change to the valve is withdrawn in v1.14.1, FIXLOG 39)** —
   one change, to `tools/mem-floor-valve.sh`. Its back-off — the wait that
@@ -198,6 +206,7 @@
   a k=3 posture, or a counting gain that was not re-measured (FIXLOG 38),
   and the adaptive-verifier note carries its k=3 reading — about a tenth
   at eight streams, a touch lower at one and four.
+
 - **2026-11 (v1.13.0 — the host image cache is bounded; the memory floor
   is documented, and a valve keeps the margin)** — three changes that come
   from one failure and its aftermath. The engine's host-side image cache
@@ -215,6 +224,7 @@
   above its reserve while about 1.8 GiB of what it held was clean file
   cache it did not need: `tools/mem-floor-valve.sh` now drops that cache automatically
   and keeps the margin up (FIXLOG 36).
+
 - **2026-11 (v1.12.0 — capacity out of the headline)** — a framing
   cleanup, no number or default changed: the recipe had drifted back to
   leading with pool size and the eight-concurrent-deep-fill result. The
@@ -224,6 +234,7 @@
   expert-scales kit's rationale is stated as keeping the lane up under
   load rather than as moving envelope-class receipts. The KV-accounting
   patch keeps its name (the "capacity overlay").
+
 - **2026-11 (v1.11.0 — the image cap at its natural ceiling)** — the
   default `LIMIT_MM` raised from 32 to 1024 images per prompt
   (= the context window ÷ 1,024 tokens per image). The engine's own
@@ -231,6 +242,7 @@
   working buffer is a fixed size regardless of the knob — so the only
   behavior change is that heavy-vision prompts no longer hit an artificial
   400; the context-length error becomes the sole guard (FIXLOG 33).
+
 - **2026-11 (v1.10.0 — the delta splice)** — `tools/splice-delta.py`
   builds an alternate-weights checkpoint from the base checkpoint plus only
   the tensors the build edits, fetched as HTTP byte ranges from the
@@ -238,6 +250,7 @@
   shard route). Every rebuilt shard is verified against the publisher's
   published SHA-256 and any mismatch is deleted — the splice fails closed.
   The tool hosts and redistributes no weight bytes.
+
 - **2026-11 (v1.9.0 — alternate weights as a switchable alias)** — the
   launcher's `--served-model-name` is unquoted (multiple served names:
   `SERVED_MODEL_NAME="uncensored main"`; single-word values byte-identical),
@@ -250,6 +263,7 @@
   One community abliterated build is referenced as validated end to end on
   this hardware class: knowledge parity inside its own bootstrap noise,
   pool unchanged to the token.
+
 - **2026-11 (v1.8.0 — the depth dial, receipted)** — the speculative-decode
   section gains the measured depth table at the full pool: k=3 with
   `MAX_NUM_SEQS=12` reads ~+10–15 % aggregate at 4–8 concurrent streams
@@ -258,12 +272,14 @@
   single-stream; k=7 inverts the trade. The shipped default stays k=5 —
   the dial is a documented, one-line switch per traffic mix. The earlier
   pool-constrained k=3 note is superseded.
+
 - **2026-11 (v1.7.0 — the coded expert-scales kit)** — `patches/ds41-w3/`
   ships (five kernel files plus the loader-side hook since v1.15.1;
   md5-pinned, ON by default): ~2.5 GiB/rank of
   weights-side memory back at stock-equivalent quality — the kit that
   moves the envelope-class receipts onto the shipped stack. The v1.6.0
   ceiling correction is superseded for the armed posture.
+
 - **2026-11 (v1.6.0 — the pin kit + the ceiling correction)** — the
   session-prefix pin shipped as a kit (`patches/ds41-pin/`, on by
   default; install + torch-free golden run at boot, post-gate); and a
@@ -271,6 +287,7 @@
   ceiling claims needed scoping — the envelope-class receipts belong to
   the coded-expert-scales kit, and the pre-kit shipped stack's four-fill shape
   exhausted headroom (a watch on free memory stopped the lane, as designed).
+
 - **2026-11 (v1.5.0 — the reconciliation + first true carding)** — the
   best-found levers shipped: the paired 4096 layer promoted to the
   shipped default and FP8 attention internals folded in (with the
@@ -279,25 +296,8 @@
   ON the shipped configuration (single-stream ~105 counting-class,
   c16 ~470); two shipped-since-the-start defects found and fixed by the
   carding boot itself (FIXLOG 29–30).
-- **2026-11 (hardening receipts, on the coded-expert-scales kit — see
-  v1.7.0)** — the paired 4096 layer proven to the
-  box's worst shapes: the full pool-envelope fill (eight concurrent deep
-  fills) end to end, a maximum-context request with interactive decode
-  beside it, retrieval re-verified at the context limit; and the
-  parallel-prefill/policy finding recorded (FIXLOG 28 — the policy pair
-  is inert at a count of 1, and PAR=2 trades the multi-stream aggregate
-  for decode-beside-prefill).
+
 - **2026-11 (single profile)** — the no-spec capacity alternative
   removed: its historical raison d'être (the drafter costing half the
   pool) closed when the serving profile reached ~4.85M tokens at the 8192 fallback (the shipped 4096 pool reads ~5.1M); its
   receipts and the KV ceiling ladder stay in FIXLOG 20–22.
-- **2026-11 (memory pass)** — the prefill step budget identified as the
-  memory lever (FIXLOG 27); the optional 4096 layer ships in its
-  memory-safe paired form; the README rebuilt around it.
-- **2026-11** — the serving profile (4.8 GB KV + DSpark k=5 + the
-  admission threshold + the host-hash kit) promoted to the shipped
-  default; decode-under-prefill share 0.2; the capacity overlay + 5 GB
-  KV at 1M; the b12x loader default; the optional one-shot transport;
-  the mHC tile patch (`patches/ds41mhc-tile/`, optional/manual — not wired at the shipped 4096 step).
-- **2026-10** — first publication: the TP3 bring-up, the six walls, and
-  the acceptance-gate suite.
