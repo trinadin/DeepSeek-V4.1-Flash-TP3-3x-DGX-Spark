@@ -102,8 +102,8 @@ time curl -s http://HEAD_IP:8600/v1/chat/completions \
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep "GPU KV cache size"
-# expected: ~5.1M tokens (roughly 4.9x at a 1,048,576-token context) at
-# the shipped 4096 step budget (~4.85M on the 8192 fallback), with the
+# expected: ~5.2M tokens (roughly 5.0x at a 1,048,576-token context) at
+# the shipped 2048 step budget (~4.85M on the 8192 fallback), with the
 # capacity overlay installed; quote the block count as the invariant (it
 # is reservation-pinned — read it off your own healthy boot and hold it
 # constant)

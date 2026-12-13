@@ -51,8 +51,8 @@ must work on stock PYNCCL; the transport is an opt-in arm, documented in
 ## mHC is manual and inert at 4096
 
 The tile is a real ~1.9× projection gain at a 2048/8192 plan capacity. At the
-shipped 4096 step the vendor's 4096 branch already selects the tile; wiring
-the kit would add surface for no measured gain. It stays a manual kit for
+4096 step the vendor's branch already selects the tile, and at the shipped 2048
+step the plan does too; wiring the kit would add surface for no measured gain. It stays a manual kit for
 someone who changes the step and plan capacity together.
 
 ## Adaptive verification is off

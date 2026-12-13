@@ -25,11 +25,11 @@ Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
 The shipped **serving profile** is tuned to stay up and stay interactive
 under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 (~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
-4096 deep-prefill layer** with a **2048 long-prefill threshold** and **two
-parallel prefill slots** (v1.22.0), the
+2048 deep-prefill layer** with a **2048 long-prefill threshold**, **two
+parallel prefill slots** and the **large-prefill boost** (v1.23.0), the
 **root-fix scheduler kit**, the **MTP hidden-buffer skip**, the
 **tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
-**~420 tok/s at 8 streams, ~470 at 16**, **~76 s for a cold ~350K
+**~420 tok/s at 8 streams, ~470 at 16**, **~85 s for a cold ~350K
 prefill**, and **a few seconds of first token for a chat arriving beside it**. A cold
 boot loads weights in **~32 s**. **v1.20.0** is an experiment documented below, not
 the shipped posture: moving the chat front end to a worker bought about 2.8 GiB of
@@ -105,7 +105,7 @@ engine: `start` recreates the container, the image fork is pinned per
 digest and must be re-audited on any change, and there is no built-in
 authentication or TLS (put an authenticating proxy in front before exposing
 it beyond the management LAN — see *Operations*). The 4096-token step is a
-measured ceiling on this scheduler, not a starting point; the numbers are
+measured ceiling on this scheduler (2048 ships; see *Benchmarks*), not a starting point; the numbers are
 single-boot point estimates on this hardware class, and vision counting
 drifts at large batch sizes.
 
@@ -196,7 +196,7 @@ anything: `launch/start-tp3-fork.sh` (what boots a box) and
 execute). The patch kits under `patches/` are the rest of the contract:
 `ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache` and
 `engram-host-hash` are installed by the bootstrap; `ds41mhc-tile` is an
-optional, manual kit (not wired at the shipped 4096 step).
+optional, manual kit (not wired at the shipped 2048 step).
 
 **First request** (the full acceptance suite is `docs/VALIDATION.md`):
 
@@ -271,7 +271,7 @@ needs Docker and the container log on the head, with no staged path.
 | DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 160 MiB/rank allocation; default on (`DS41_MTPBUF2=1`) |
 | Tokenizer piece cache | `patches/ds41tokencache/` — no whole-prompt re-encode on every turn; roughly an eighth of a GiB of front-end growth over three long sessions, against roughly half a GiB stock (the posture measured is in the kit's README); default on (`DS41_TOKENCACHE=1`) |
 | Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
-| Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 4096 step already selects the vendor tile) |
+| Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 2048 step already selects the vendor tile) |
 
 ## Deep dives
 

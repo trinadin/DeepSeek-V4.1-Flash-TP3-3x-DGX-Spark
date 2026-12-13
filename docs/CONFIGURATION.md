@@ -31,20 +31,25 @@ CTX=1048576
 SPEC_CFG='{"method":"dspark","num_speculative_tokens":5,"draft_tensor_parallel_size":3,"draft_sample_method":"greedy","rejection_sample_method":"block"}'
 PAR_PREFILLS=2                     # two prefill slots: a chat arriving beside a deep
                                    # fill prefills alongside it (v1.22.0, FIXLOG 51)
-PREFILL_COMPUTE_SHARE=0.2          # decode-under-prefill share (FIXLOG 16)
-PREFILL_TOKENS_PER_STEP=4096       # the shipped deep-prefill layer (paired)
+PREFILL_COMPUTE_SHARE=0.1          # decode-under-prefill share (FIXLOG 16):
+                                   # how MANY lost steps a decoding chat meets
+PREFILL_TOKENS_PER_STEP=2048       # the shipped deep-prefill layer (paired with
+                                   # the budget below): how LONG each one is
+VLLM_DS41_TTFT_BOOST=1             # large-prefill boost: a cold deep start owns
+VLLM_DS41_TTFT_BOOST_MAX_S=1800    # three steps in four for up to half an hour
 EXTRA_SERVE_ARGS='--long-prefill-token-threshold 2048 --mm-processor-cache-gb 0.5'
-                                   # ~89 s fills, ~1.8 s arrivals; the 1024
-                                   # alternative is documented in the prefill
-                                   # section. Host image cache bounded at
-                                   # 0.5 GiB/process (FIXLOG 34)
+                                   # the arrival clip; the 1024 alternative is
+                                   # documented in the prefill section. Host
+                                   # image cache bounded at 0.5 GiB/process
+                                   # (FIXLOG 34)
 B12X_AUTOTUNE=0                    # heuristic cubin plans; see the decode-stack section
 
 MAX_NUM_SEQS=8                     # 16 extends the serving aggregate ladder
-MAX_NUM_BATCHED_TOKENS=4096        # the step budget — the MEMORY lever
-                                   # (this section's pairing note + FIXLOG 27);
-                                   # do NOT raise — 16384 OOM-killed both workers
-                                   # in the compile phase (FIXLOG 9)
+MAX_NUM_BATCHED_TOKENS=2048        # the step budget — the MEMORY lever and the
+                                   # granule of a deep fill (this section's pairing
+                                   # note + FIXLOG 27); do NOT raise — 16384
+                                   # OOM-killed both workers in the compile phase
+                                   # (FIXLOG 9)
 DS41_MTPBUF2=1                     # skip the unused DSpark MTP hidden buffer
                                    # (160 MiB/rank; patches/ds41mtpbuf2/)
 DS41_TOKENCACHE=1                  # tokenizer piece cache: no whole-prompt

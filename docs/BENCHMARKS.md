@@ -54,6 +54,36 @@ The rows above are the v1.17.1 card at the earlier posture; the two lines this
 section names are the measured deltas from the same probe on the same image, and
 a full card at the v1.22.0 posture is the next round.
 
+## The v1.23.0 posture, and what it moves
+
+v1.23.0 changes three tuned values, each one variable away from v1.22.0 and each measured on the
+same image and probes. v1.22.0 changed *two* dials in one direction — a bigger deep-fill step and
+a bigger sharing slice for prefill — and this release moves both back one notch after measuring
+what they cost a *streaming* chat, then adds the one thing that makes a cold start fast.
+
+- **The step pair goes to 2048** (`PREFILL_TOKENS_PER_STEP` and `MAX_NUM_BATCHED_TOKENS`
+  together — the engine refuses a cap above the budget). A step is what a decoding chat waits
+  behind, so this roughly halves the worst inter-token gap a running chat sees while another
+  chat prefills (about **0.9 s** against **1.5 s**) and gives back about 120,000
+  tokens of KV workspace, at about a tenth of the deep-fill speed (**~85 s** against **~76 s**
+  on a 350K fill). Warm-turn first-token time also improves (**~2.8 s** against **~3.7 s**) because
+  a newcomer's own fill gets a slot sooner.
+- **The decode-under-prefill share goes to 0.1.** The share decides how *many* lost steps a
+  streaming chat meets; the step decides how long each one is. At 0.1 the number of those gaps
+  halves again and the decode rate rises about a seventh, while a solo deep fill is unchanged
+  (a fill that competes with nothing is not share-limited). The stall *length* does not move —
+  that is the step's business.
+- **The large-prefill boost ships on**, with a configurable lifetime (`1800 s`). While a fill of
+  at least 32K tokens is in flight the scheduler gives prefill three steps in four instead of the
+  share's one in ten. That is what a cold start costs: a **400K-token chat opening beside a live
+  decode reaches its first token in about two minutes**, against roughly twelve with the share
+  alone. The price is explicit and measured: the chat that is streaming while the fill runs drops
+  to about **2 s per token** until the fill lands.
+
+All three were adopted on three-boot sweeps with quality 14/14, no OOM, and a soak of repeated
+three-way 150K waves at a ~2.3 GiB headroom trough; the 1M context still answers a needle probe
+at a ~1.04M-token prompt inside a 4.8 GiB pool.
+
 ## Served numbers
 
 One **reference** profile (gmu 0.85, 1M context, kernel autotune off, engram
@@ -78,7 +108,7 @@ the "capacity overlay" below — DSpark k=5, one serialized prefill, the
 | Front-end memory over long sessions | with the tokenizer piece cache on (shipped): roughly an eighth of a GiB of growth over three sessions to ~420K tokens, against roughly half a GiB with the stock encode — token ids identical; measured on an alternate-weights build under the concurrent-serving tier with `--long-prefill-token-threshold` at its manual alternate of 1024 (this recipe ships 2048) — see [the kit](../patches/ds41tokencache/README.md) and FIXLOG 48 |
 | Arrival TTFT of a NEW short chat beside any deep prefill | **~1.8 s** at the shipped 2048 threshold (the 1024 alternative is ~0.96–1.01 s; unclipped is the whole fill). A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
 | Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the reference profile; no stall class at the depths measured) |
-| KV reservation / pool | **~4.8 GiB** → **~5.1M tokens (~4.9× at 1M)** at the shipped 4096 step budget — sized for headroom under load, not for the largest possible figure (see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever)) |
+| KV reservation / pool | **~4.8 GiB** → **~5.2M tokens (~5.0× at 1M)** at the shipped 2048 step budget — sized for headroom under load, not for the largest possible figure (see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever)) |
 | Engram drain-sync | deleted by the **launcher-installed** host-hash kit: ~8% → **~2%** of worker wall-time |
 | Quality | clean across the acceptance gates (FIXLOG 21/22) |
 

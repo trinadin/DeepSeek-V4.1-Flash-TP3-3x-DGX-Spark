@@ -207,3 +207,35 @@ KV pool.
 **Caveat.** The chunk at 4096 is now the binding constraint on a single request's prefill
 step. Raising it (with a matching budget) is a capacity trade — several hundred thousand KV
 tokens for an unknown single-digit gain — and has not been measured.
+
+## 52. The step's two dials, and the boost (v1.23.0)
+
+**Symptom.** A chat opening with a 200-500K context took six to twelve minutes to its first
+token whenever anything else was decoding. The engine was not stuck: prompt tokens moved at
+~400 tok/s against the ~4,000 tok/s a fill gets alone.
+
+**Cause.** Two independent things, both invisible from the outside. The decode-under-prefill
+share (0.1 at the time) gives prefill one step in ten while a decode runs, and the kit's
+large-prefill boost — which gives prefill three steps in four while a >=32K fill is in flight —
+arms only when `VLLM_DS41_TTFT_BOOST=1`. It shipped at 0, so the boost never armed; and its
+lifetime was a hard-coded five minutes, shorter than a 400K fill at the unaided share.
+
+**Fix.** (1) The step pair returns to 2048 — a step is the granule of the wait a streaming chat
+sees, while the fill itself is compute-bound and loses only about a tenth. (2) The share goes
+to 0.1, which halves the *number* of those waits without changing their length. (3) The boost
+ships on, with its cap configurable (`VLLM_DS41_TTFT_BOOST_MAX_S`, 1800 s shipped).
+
+**Evidence.** One variable per boot, same shape and probes. Step 4096 → 2048: worst gap
+1,520 → 904 ms, warm TTFT 3.7 → 2.8 s, fill 76.4 → 85.5 s, KV pool +121,515 tokens. Share
+0.2 → 0.1: gaps per four-chat window 12 → 6, total stalled 9.48 → 4.53 s, decode 14.93 → 17.07
+tok/s, fill unchanged within noise. Boost on: a 420K-token cold fill beside a live decode
+landed in 124 s on three boots (124.8, 125.4, 124.2), against the ~720 s the same chat shape took
+in service on the share alone (a service measurement, not a probe reading); the streaming chat's
+inter-token time 48 ms → about 2.05 s while the fill runs. The 1,024 step was measured and not adopted: another 304 ms off the
+freeze for another 26 s of fill. Quality 14/14 on every boot, no OOM, a three-way 150K soak at a
+~2.3 GiB trough, and a 1.04M-token needle probe inside a 4.8 GiB pool.
+
+**Caveat.** The boost is a deliberate monopoly: while a large fill is in flight, whatever is
+streaming crawls. Its duty (three steps in four) is a constant in the root-fix kit; the arrival
+of a small request beside deep fills measured ~17 s under it, against ~2 s without — inside the
+working posture's budget, but the number to watch.

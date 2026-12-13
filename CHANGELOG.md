@@ -1,5 +1,27 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.23.0 — the step back to 2048, the share to 0.1, and a cold start in two
+  minutes)** — three tuned values, each one variable away from v1.22.0. (1) The **step pair goes
+  back to 2048** (`PREFILL_TOKENS_PER_STEP` and `MAX_NUM_BATCHED_TOKENS` move together: the
+  engine rejects a per-step prefill cap above the batch budget, so a one-line change fails to
+  boot). A step is what a *streaming* chat waits behind while another chat prefills, so a 2048
+  step roughly halves the worst inter-token gap a running chat sees (about 0.9 s against 1.5 s at
+  4096), returns about 120,000 tokens of prefill workspace to the KV pool, and
+  improves a warm turn's first-token time (about 2.8 s against 3.7 s); the deep fill pays about a
+  tenth (~85 s against ~76 s on a 350K fill), which the earlier release had bought back. (2)
+  **`PREFILL_COMPUTE_SHARE` goes to 0.1**: the share decides how *many* lost steps a streaming
+  chat meets, the step decides how long each one is — at 0.1 the number of those gaps halves
+  again and the decode rate rises about a seventh, while a solo fill is unchanged. (3) **The
+  large-prefill boost ships on**, its lifetime configurable (`VLLM_DS41_TTFT_BOOST_MAX_S=1800`,
+  previously a hard-coded five minutes): while a prefill of at least 32K tokens is in flight the
+  scheduler gives prefill three steps in four instead of the share's one in ten, so a 400K-token
+  chat opening beside a live decode reaches its first token in about two minutes instead of
+  roughly twelve. Its cost is stated in *Benchmarks*: the chat that streams while the fill runs
+  drops to about 2 s per token until the fill lands. Adopted over three-boot sweeps with quality
+  14/14, no OOM, a three-way 150K soak at a ~2.3 GiB trough and a 1M-context needle probe; the
+  4.8 GiB pool is now the shipped default again, at a trough about 0.8 GiB better than the
+  posture that first shipped it. FIXLOG 52.
+
 - **2026-12 (v1.22.0 — two prefill slots, and the deep fill's tenth back)** — the shipped profile
   now runs `PAR_PREFILLS=2` with the deep-fill chunk at **4096** (the full step budget), replacing
   one prefill slot with the chunk at 2048. The mechanism: at one slot a chat arriving beside a

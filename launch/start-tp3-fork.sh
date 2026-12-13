@@ -993,6 +993,7 @@ run_args=(
   -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"
   -e VLLM_DS41_TTFT_BOOST="${VLLM_DS41_TTFT_BOOST:-0}"
   -e VLLM_DS41_TTFT_BOOST_MIN_TOKENS="${VLLM_DS41_TTFT_BOOST_MIN_TOKENS:-32768}"
+  -e VLLM_DS41_TTFT_BOOST_MAX_S="${VLLM_DS41_TTFT_BOOST_MAX_S:-300}"
   -e VLLM_DS41_PRIO_HIGH="${VLLM_DS41_PRIO_HIGH:--1}"
   # the budget sweep (2026-11): the per-window L2-prefetch fill budgets. GB10's L2 is
   # 24 MB and one layer's live working set is the WO + FFN + NEXT windows

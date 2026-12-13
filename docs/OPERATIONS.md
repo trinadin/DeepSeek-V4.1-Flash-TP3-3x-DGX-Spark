@@ -70,7 +70,7 @@ new value; there is no in-place hot switch.
 |---|---|---|
 | `DS41_W3` | `1` | `0` = stock MoE kernel files; the coded expert-scales kit is off. Costs the documented ~2.5 GiB/rank of weights-side memory. |
 | `DS41_ROOTFIX` | `1` | `0` = stock scheduler; the stale-prefill settle is off. |
-| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `2048` | Root-fix R8 input; matches the 2048 long-prefill threshold. With a 1024 threshold, set this to `1024` too, or R8 widens the clip. |
+| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 input: the most prefill tokens one step may take. It is deliberately left at 4096 while the step budget is 2048, so the budget binds and the clip never does; raise it with the budget if the fill-first step pair is used. With a 1024 long-prefill threshold, do not lower the clip — it would then bind. |
 | `DS41_MTPBUF2` | `1` | `0` = stock MTP hidden-buffer allocation and runner. |
 | `DS41_TOKENCACHE` | `1` | `0` = the stock whole-prompt encode; nothing is installed. Deleting the flag file (`/tmp/ds41-tokencache.enabled` in the container) disarms the running process without a restart. |
 | `DS41_PIN` | `1` | `0` = stock block recycling; the session-prefix pin is off. |
@@ -119,7 +119,8 @@ reading.
   largest possible token count. `MAX_NUM_SEQS` caps live sequences; the
   pool depth is not a promise of that many simultaneous streams at full
   context.
-- The shipped 4096 step budget is a **ceiling** on this scheduler. A step of
+- The 4096-token step budget is a **ceiling** on this scheduler (2048 ships; 4096 is the
+  fill-first alternative). A step of
   8192 makes a waiting chat wait the whole prefill; a step of 16384
   OOM-killed workers during compilation.
 - Deep prefills at the shipped 2048 threshold are **~89 s** (cold ~350K)

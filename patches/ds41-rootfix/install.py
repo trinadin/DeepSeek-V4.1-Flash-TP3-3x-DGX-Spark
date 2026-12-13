@@ -376,7 +376,12 @@ PATCHED_R7 = """\
         self.ds41_ttft_boost_started_at = None
         self.ds41_ttft_boost_arbs = 0
         self.ds41_ttft_boost_duty = 4
-        self.ds41_ttft_boost_max_s = 300.0
+        try:
+            self.ds41_ttft_boost_max_s = float(
+                __import__("os").environ.get("VLLM_DS41_TTFT_BOOST_MAX_S", "300")
+            )
+        except ValueError:
+            self.ds41_ttft_boost_max_s = 300.0
         # --- DS41-ROOTFIX BOOST INIT END ---
 """
 
