@@ -10,7 +10,7 @@ The admission clip is monotonic and the recipe picks the middle:
 | threshold | cold ~350K fill | arrival beside it | what it is for |
 |---|---:|---:|---|
 | 0 (unclipped) | ~76 s | the whole fill | batch/deep work with no arrivals |
-| **2048 (shipped)** | **~89 s** | **~1.8 s** | the balanced default |
+| **2048 (shipped)** | **~85 s** | **~1.8 s** (~15–20 s at the shipped boost) | the balanced default |
 | 1024 | ~110 s | ~1 s | arrival-sensitive chat |
 
 The 2048 point gives up ~0.8 s of arrival latency against 1024 and takes

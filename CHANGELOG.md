@@ -1,5 +1,15 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.23.1 — the boost's price in the table where it is looked for)** — documentation only. The
+  "Served numbers" table and two operator pages still described the pre-boost posture: arrivals beside a
+  deep fill at ~1.8 s (now ~2 s with the boost off, **~15-20 s** with it on, because prefill holds three
+  steps in four), "decode beside a deep prefill ~15-20 tok/s with sub-half-second worst gaps" (the second
+  half is true only when no large fill is in flight; **with one in flight the streaming chat drops to about
+  2 s per token**), "one serialized prefill" (two slots ship), a ~89 s fill at 4096 (the 2048 pair ships at
+  ~85 s), and the KV row's step/pool/ratio. No configuration changed; the v1.23.0 numbers all stand. Caught
+  by the same §3.2 claims read that cleared the release, in its closing pass over the untouched tables.
+  FIXLOG 52.
+
 - **2026-12 (v1.23.0 — the step back to 2048, the share to 0.1, and a cold start in two
   minutes)** — three tuned values, each one variable away from v1.22.0. (1) The **step pair goes
   back to 2048** (`PREFILL_TOKENS_PER_STEP` and `MAX_NUM_BATCHED_TOKENS` move together: the

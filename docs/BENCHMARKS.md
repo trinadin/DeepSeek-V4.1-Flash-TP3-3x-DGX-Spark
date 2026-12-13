@@ -95,19 +95,20 @@ runs PYNCCL and lands roughly the documented deltas lower — ~5% single-stream
 and ~12–15% on the two-stream aggregate (see [Transport](ARCHITECTURE.md#transport-nccl-today-one-shot-optional)).
 
 **The serving profile** (~4.8 GiB KV with the KV-accounting overlay —
-the "capacity overlay" below — DSpark k=5, one serialized prefill, the
-2048 long-prefill threshold, **root fix on**, `MAX_NUM_SEQS=8`):
+the "capacity overlay" below — DSpark k=5, **two parallel prefill slots**, the
+**large-prefill boost on**, the 2048 long-prefill threshold and step pair,
+**root fix on**, `MAX_NUM_SEQS=8`):
 
 | Metric | Value |
 |---|---|
 | Single-stream decode (counting-task) | **~105 tok/s** (prose-class ~35–44) — carded on the reference profile |
 | Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
-| Deep-prefill wall (cold ~350K, this hardware class) | **~89 s at the shipped 2048 threshold** (the admission price against an unclipped ~76 s fill); the 1024 alternative is ~110 s, the 0/unclipped point ~76 s with whole-fill arrivals; short-prefill rates mid-3K tok/s at 1024, higher at 2048 |
-| Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired 4096 layer (with the coded expert-scales kit, the shipped default) held worst-moment available memory in a **~0.6–0.8 GiB band** across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
+| Deep-prefill wall (cold ~350K, this hardware class) | **~85 s at the shipped 2048 step pair** (the step's price against ~76 s at 4096); the 1024 step was measured and not adopted (~112 s for another 0.3 s off the stall), the 1024 arrival threshold is ~110 s, the unclipped point ~76 s |
+| Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired **2048** layer (with the coded expert-scales kit, the shipped default) is half the 4096 transient that held worst-moment available memory in a ~0.6–0.8 GiB band across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
 | DSpark MTP hidden buffer | **160 MiB/rank less allocation** (4096 × 4 × 5120 × 2 B), source-exact; no speed claim — see [Speculative decode](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial) and `../patches/ds41mtpbuf2/` |
 | Front-end memory over long sessions | with the tokenizer piece cache on (shipped): roughly an eighth of a GiB of growth over three sessions to ~420K tokens, against roughly half a GiB with the stock encode — token ids identical; measured on an alternate-weights build under the concurrent-serving tier with `--long-prefill-token-threshold` at its manual alternate of 1024 (this recipe ships 2048) — see [the kit](../patches/ds41tokencache/README.md) and FIXLOG 48 |
-| Arrival TTFT of a NEW short chat beside any deep prefill | **~1.8 s** at the shipped 2048 threshold (the 1024 alternative is ~0.96–1.01 s; unclipped is the whole fill). A session resumed with a large cold context additionally pays its own prefill first — roughly 20–30 s per 100K resumed tokens at the published rates |
-| Decode beside a deep prefill | **~15–20 tok/s** per stream with **sub-half-second worst gaps** (carded beside a 400K fill on the reference profile; no stall class at the depths measured) |
+| Arrival TTFT of a NEW short chat beside any deep prefill | **~2 s with the boost off; ~15–20 s at the shipped boost**, which holds prefill three steps in four while a >=32K fill is in flight, so a small request queues behind it. That is the boost's second price and it is deliberate. A session resumed with a large cold context pays its own prefill first — see the cold-start row |
+| Decode beside a deep prefill | **~15–20 tok/s** per stream with a **~0.9 s worst gap** when no large fill is in flight. **With a >=32K fill in flight the streaming chat drops to about 2 s per token** (measured 48 ms → ~2.05 s median, 2.8 s worst) until it lands: that is what buys a cold start in two minutes instead of twelve |
 | KV reservation / pool | **~4.8 GiB** → **~5.2M tokens (~5.0× at 1M)** at the shipped 2048 step budget — sized for headroom under load, not for the largest possible figure (see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever)) |
 | Engram drain-sync | deleted by the **launcher-installed** host-hash kit: ~8% → **~2%** of worker wall-time |
 | Quality | clean across the acceptance gates (FIXLOG 21/22) |

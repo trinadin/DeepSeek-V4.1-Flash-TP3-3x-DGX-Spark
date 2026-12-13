@@ -123,9 +123,13 @@ reading.
   fill-first alternative). A step of
   8192 makes a waiting chat wait the whole prefill; a step of 16384
   OOM-killed workers during compilation.
-- Deep prefills at the shipped 2048 threshold are **~89 s** (cold ~350K)
-  and arrivals beside them **~1.8 s**. The 1024 alternate is ~110 s /
-  ~0.96 s; the unclipped 0 point is ~76 s but arrivals wait the whole fill.
+- Deep prefills at the shipped 2048 step pair are **~85 s** (cold ~350K).
+  Arrivals beside them are **~2 s with the boost off and ~15–20 s at the
+  shipped boost**, which holds prefill three steps in four while a >=32K
+  fill is in flight — that is what buys a 400K cold start in about two
+  minutes, and the streaming chat pays about 2 s per token meanwhile. The
+  1024 threshold alternate is ~110 s / ~0.96 s; the unclipped 0 point is
+  ~76 s but arrivals wait the whole fill.
   A resumed 1M-context session pays its own prompt prefill before it decodes.
 - Vision adds host image-cache memory; the shipped cap is 0.5 GiB per
   process. A very large image is processed without caching, never refused.
