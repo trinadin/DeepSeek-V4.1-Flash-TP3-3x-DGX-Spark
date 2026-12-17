@@ -37,7 +37,7 @@ The prompt is built to land on EXACTLY `max_num_batched_tokens + 10` tokens
 from the engine's own tokenizer and sending those IDs as the prompt.
 
 WHEN TO RUN IT. This sends an 8k-token prefill three times. On a lane that
-is serving production traffic that is real load: run it in a boot window,
+is serving production traffic that is real load: run it during a boot,
 against a lane you are accepting, not against a lane that is carrying
 someone's work. The script prints the per-call latency so the cost is
 visible.

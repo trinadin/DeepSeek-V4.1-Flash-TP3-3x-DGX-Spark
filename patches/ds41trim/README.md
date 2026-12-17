@@ -37,14 +37,14 @@ untouched: `malloc_trim` returns only pages the allocator has already freed. Mea
 effect on price: a solo 350K-token fill 85.5 s against 85.5 s (1.00x), a single-stream
 card 1.03× and 0.97× on two arms, quality gate 14/14.
 
-**What it measured (two boots, same window, same requests in the same order).**
+**What it measured (two boots in the same paired test, the same requests in the same order).**
 
 | head | without | with |
 |---|---|---|
 | front end at rest after the load cycle | about 1,860 MiB | **about 1,520** |
 | all engine processes at rest | about 8,300 MiB | **about 7,970** |
 | the box's available memory at rest | about 2,130 MiB | **about 2,470** |
-| dead pages returned over the window | — | **about 1,720 MiB in seven trims** |
+| dead pages returned over the test | — | **about 1,720 MiB in seven trims** |
 
 **Install.**
 

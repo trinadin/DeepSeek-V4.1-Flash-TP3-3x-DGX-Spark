@@ -1,6 +1,6 @@
 ---
 license: mit
-base_model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+base_model: deepseek-ai/DeepSeek-V4.1-Flash-1214
 library_name: vllm
 tags:
 - serving-recipe
@@ -12,12 +12,13 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.19.0.** v1.21.0 adds one kit, the front end's idle trim
-(`patches/ds41trim/`, shipped on); v1.22.0 ships two prefill slots and takes the deep fill
-back to the full chunk (~85 → ~76 s, arrivals still a few seconds). See the changelog, the
-kit's README and [Benchmarks](docs/BENCHMARKS.md#the-v1220-posture-and-what-it-moves).
-v1.20.0's front-end move stayed an experiment. The recipe is one topology and one
-serving posture, not a family of configurations.
+**This README describes v1.24.0.** It moves the base checkpoint to
+DeepSeek-V4.1-Flash-1214 and enables the `patches/ds41escape/` literal-tokenization
+fix; every tuned serving constant is unchanged from v1.23.1, and the only config
+values that change are the checkpoint path and the new `DS41_ESCAPE` switch. See the
+changelog, the kit's README and
+[Benchmarks](docs/BENCHMARKS.md#the-v1240-checkpoint-update).
+The recipe is one topology and one serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
 196B engram conditional-memory block) tensor-parallel across three DGX
@@ -28,9 +29,10 @@ under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
 2048 deep-prefill layer** with a **2048 long-prefill threshold**, **two
 parallel prefill slots** and the **large-prefill boost** (v1.23.0), the
 **root-fix scheduler kit**, the **MTP hidden-buffer skip**, the
-**tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
+**literal-tokenization escape**, the **tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
 **~420 tok/s at 8 streams, ~470 at 16**, **~85 s for a cold ~350K
-prefill**, and **a few seconds of first token for a chat arriving beside it**. A cold
+prefill**, and **about 2 s of first token for a chat arriving beside it with the boost
+off (~15–20 s at the shipped boost, which holds prefill three steps in four)**. A cold
 boot loads weights in **~32 s**. **v1.20.0** is an experiment documented below, not
 the shipped posture: moving the chat front end to a worker bought about 2.8 GiB of
 head headroom but cost the 400K prompt **3.7x** (514.9 s against 138.1 s) and
@@ -43,6 +45,12 @@ transport-sensitive (sparknet leaves prefill-sized collectives on NCCL). (FIXLOG
 27 for the memory pairing: cap `MAX_NUM_BATCHED_TOKENS`, not the chunk, and
 the concurrent cold-prefill transient halves while the solo speed stays.)
 
+**Reading the performance rows.** The carded numbers on this page and in
+[Benchmarks](docs/BENCHMARKS.md) were measured on the 1017 checkpoint. The
+v1.24.0 release changes the checkpoint and the tokenizer behavior while
+carrying the tuned serving constants; it does not present a new speed card. The
+1017 rows remain the last full card.
+
 ## The v1.20.0 front-end experiment (reverted)
 
 The v1.20.0 topology keeps the three-box ring and adds no fourth machine. The
@@ -53,7 +61,7 @@ fallback; the second Spark runs two small containers beside its engine rank:
 |---|---|---|
 | render server (chat template → token ids, tokenizer piece cache, parsers) | worker | 2.5 GB memory cap |
 | OpenAI bridge (chat completions ↔ token-in/token-out; one final parsed chunk) | worker | 1 GB memory cap |
-| authenticated relay | head | unchanged |
+| authenticating reverse proxy | head | operator-supplied; unchanged |
 
 The render server must be started with `--enable-auto-tool-choice
 --tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41`; without them the
@@ -75,8 +83,8 @@ against the head stock chat's 138.1 s) and the bridge could only emit **one fina
 parsed chunk**, not token-level streaming (the render server's streaming derender is
 501 with a parser). The front end was therefore reverted; the stock chat on the head
 is the shipped posture, and the memory work continues in place with the sparse-64
-and allocator levers. The experiment's receipts are the v23 window and the head
-stock-chat probe; the tokenizer piece cache remains installed in both paths.
+and allocator levers. The experiment's records are the v1.20.0 run log and the
+head stock-chat probe; the tokenizer piece cache remains installed in both paths.
 
 **The price, attributed.** A 400K-token chat through the bridge took **514.9 s**
 (HTTP 200) on the full receipt, against **~89 s for a cold ~350K prefill** on the
@@ -153,9 +161,12 @@ run while the fabric selectors still hold placeholders.
 # once per box: the image (digest-pinned; a tag can move, a digest cannot)
 docker pull eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595
 
-# once per box: the checkpoint (~510 GB) into MODEL_DIR
-hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
-  --revision 1bae0e10 --local-dir "$MODEL_DIR"
+# once per box: the 1214 checkpoint into MODEL_DIR. It is 51 LFS files totaling
+# ~510 GB: 48 weight/engram shards at the root (including two ~101.5 GB Engram
+# tables) plus three image assets. Check them against the Hub's sha256 manifest
+# before serving.
+hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --revision 1589ebaa --local-dir "$MODEL_DIR"
 ```
 
 The boot gate proves the checkpoint is a complete snapshot (48 shards at
@@ -194,8 +205,8 @@ Two files are the load-bearing contract and worth reading before you run
 anything: `launch/start-tp3-fork.sh` (what boots a box) and
 `launch/tp3-kit/engine-identity.json` (what the boot is allowed to
 execute). The patch kits under `patches/` are the rest of the contract:
-`ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache` and
-`engram-host-hash` are installed by the bootstrap; `ds41mhc-tile` is an
+`ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache`,
+`ds41escape`, `ds41trim` and `engram-host-hash` are installed by the bootstrap; `ds41mhc-tile` is an
 optional, manual kit (not wired at the shipped 2048 step).
 
 **First request** (the full acceptance suite is `docs/VALIDATION.md`):
@@ -263,15 +274,16 @@ needs Docker and the container log on the head, with no staged path.
 | Component | Pin |
 |---|---|
 | Image | `eugr/spark-vllm-b12x:nightly-20261015` (digest `sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595`) |
-| Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (~510 GB / ~475 GiB total: ~286 GiB weight shards + ~189 GiB engram tables; each rank loads ~95 GiB of weights) |
+| Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa` — 51 LFS files sha256-verified against the Hub manifest; ~510 GB / ~475 GiB in 48 shards (two ~101.5 GB Engram tables); each rank loads ~95 GiB of weights |
 | vLLM | `v0.1.dev21830+g8244d1c44.d20261015` (fork build) |
 | MoE backend | `B12X_MXFP4_MXFP8` (b12x, with the tiny-decode kill switch on) |
 | Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
 | Model runner / KV layout / CUDA graphs | V2 / BLHNC / FULL_AND_PIECEWISE |
-| DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 160 MiB/rank allocation; default on (`DS41_MTPBUF2=1`) |
+| DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 80 MiB/rank allocation at the shipped 2048 step; default on (`DS41_MTPBUF2=1`) |
 | Tokenizer piece cache | `patches/ds41tokencache/` — no whole-prompt re-encode on every turn; roughly an eighth of a GiB of front-end growth over three long sessions, against roughly half a GiB stock (the posture measured is in the kit's README); default on (`DS41_TOKENCACHE=1`) |
-| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
-| Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 2048 step already selects the vendor tile) |
+| Literal-tokenization escape | `patches/ds41escape/` — added-token spellings written by the client stay text; the eight grounding tokens stay control only in assistant content, reasoning and tool-call arguments; tool-result-only user turns follow the 1214 rule; default on (`DS41_ESCAPE=1`) |
+| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `ds41escape` (literal tokenization), `ds41trim` (idle trim), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
+| Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 2048 step uses the fallback tile unless this kit is installed; the 4096 fill-first step selects the vendor tile) |
 
 ## Deep dives
 
@@ -298,7 +310,7 @@ needs Docker and the container log on the head, with no staged path.
 
 - The eugr/spark-vllm-b12x project (the spark-vllm-docker lineage) — the b12x images and the
   GB10-optimized kernels this recipe runs on
-- DeepSeek — the model
+- DeepSeek — the model and the V4.1 reference encoder (the literal-tokenization and tool-result turn semantics; MIT, notice included with `patches/ds41escape/`)
 - The MiaAI-Lab recipe — the NCCL buffer-cap fix (their documented
   4.7 GiB → 139 MiB change is what unlocked the head node), and the
   SGLang comparison numbers
@@ -311,3 +323,7 @@ MIT for the files original to this repository. The files under
 `launch/tp3-kit/overlay/` are modified copies of Apache-2.0 vLLM sources
 and remain Apache-2.0; the Apache-2.0 text ships at
 `launch/tp3-kit/overlay/LICENSE`, and the MIT grant does not cover them.
+The `patches/ds41escape/` block is adapted from vLLM's tokenizer wrapper
+(Apache-2.0) and DeepSeek's reference encoder (MIT); the same Apache-2.0
+text governs the vLLM-derived portions, and the DeepSeek copyright and
+permission notice ships at `patches/ds41escape/LICENSE-DEEPSEEK`.

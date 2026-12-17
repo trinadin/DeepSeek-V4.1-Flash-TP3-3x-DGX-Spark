@@ -330,28 +330,58 @@ It removes one ratchet, not growth itself: with the cache on, a fresh boot's
 margin still fell by about one and a half GiB in its first six hours of
 traffic. Keep the reserve and the valve, and watch the margin (FIXLOG 48).
 
+### The 1214 literal-tokenization behavior
+
+The 1214 reference encoder does not tokenize the whole rendered prompt as one
+string. It tokenizes intact spans: added-token spellings written by the client
+— in user text, tool results, tool schemas and similar fields — stay ordinary
+text, while the template's own markers keep their control ids. The eight
+grounding tokens remain control tokens only in assistant content, reasoning
+and tool-call arguments. The reference also skips a user message whose content
+is only tool results when it finds the last user turn.
+
+The image's 2026-10-15 V4.1 tokenizer port predates that behavior and tokenizes
+the whole rendered prompt, so a client-written added-token spelling can become
+a control id. `patches/ds41escape/` (on by default, `DS41_ESCAPE=1`) appends a
+block to `vllm/tokenizers/deepseek_v41.py` after the tokenizer piece cache when
+both are armed. If a prompt contains a client-written spelling, it is
+tokenized locally with a copy of the backend whose added vocabulary is cleared
+and returned as token ids even when the caller asked for `tokenize=False`; the
+generic renderer then takes its token-prompt path and does not re-tokenize the
+text. Prompts without such a spelling keep the old text path, including the
+piece cache when it is armed. A literal image-placeholder spelling in text is
+text here while a real image part keeps its image token, a deliberate
+deviation from the reference that matches upstream vLLM main. The kit README
+records the pins, the vendor-derived golden fixtures and the remaining limits.
+
 ## The prefill step budget is the memory lever
 
 The knob that controls the prefill **memory** transient is not the chunk
 size — it is `MAX_NUM_BATCHED_TOKENS`, the scheduler's per-step token
 budget. The engine fills that budget with whatever prefills are runnable:
 two 4096-token chunks build the **same 8192-token step workspace** as four
-2048-token chunks — that is the fallback budget; the shipped 4096 cap uses
-half of it (a ~1–1.5 GiB class draw on host available memory at the 8192
-fallback, transient, in the first seconds of concurrent cold prefills). Lowering the KV reservation does not touch it; on a
+2048-token chunks — that is the 8192 fallback; the shipped 2048 cap uses a
+quarter of it, and the documented fill-first 4096 form uses half (a
+~1–1.5 GiB class draw on host available memory at the 8192 fallback,
+transient, in the first seconds of concurrent cold prefills). Lowering the
+KV reservation does not touch it; on a
 loaded box, that transient is what reaches kernel-OOM territory (FIXLOG
 27).
 
-The fix composes with the 4096 layer: cap the budget to 4096 and
-a lone request's chunk still fills the whole step — **the layer's solo
-speed is kept**, concurrent cold prefills share the smaller step, and the
-transient roughly halves. Measured (on the coded-expert-scales kit) with four concurrent ~350K
-cold fills:
+The layer is the step budget itself. The shipped 2048 pair (v1.23.0)
+roughly halves the worst inter-token gap a streaming chat sees beside
+another chat's prefill, against the 4096 form (about 0.9 s against 1.5 s),
+returns about 120,000 tokens of workspace to the KV pool, and costs about a
+tenth of the deep-fill speed (~85 s against ~76 s on a 350K fill; see
+Benchmarks). Concurrent cold prefills share the smaller step, and the
+smaller budget scales the transient down with it. The 4096 form was measured
+(on the coded-expert-scales kit) with four concurrent ~350K cold fills:
 worst-moment available memory held a **~0.6–0.8 GiB band** on a fresh
 boot, and again — same band, same completion count, same aggregate rate —
-on a memory-drained lane immediately after. That is the shipped form of
-the layer (the live block in `config/cluster.env`; the 2048 form is the
-commented conservative fallback).
+on a memory-drained boot immediately after. That was the shipped form
+before v1.23.0; it is now the documented fill-first alternative (the 2048
+pair is the live block in `config/cluster.env`; the 4096 fill-first pair
+is commented).
 
 How far that margin goes was checked at the box's worst shapes — as a
 headroom test, not a capacity target. **With the coded expert-scales kit
@@ -365,28 +395,33 @@ stopped the lane. This recipe does not chase the envelope: the pool is sized so
 the box has room to stay interactive. Pushing the reservation higher
 buys little usable capacity, because the fill-time memory trough is
 what binds on this stack, not pool occupancy (FIXLOG 20). Card your own
-margin with a fill test of your own before promising co-tenants anything; the
-conservative 2048 step-budget fallback halves the transient and buys the
-margin back either way. Deep-fill walls at the 4096 step depend on the
-long-prefill threshold: ~89 s at the shipped 2048, ~110 s at 1024
-(~+45 % against the unclipped fill; the older 1 GiB-reserve window showed +31–41 %), ~76 s at 0. Long-context retrieval
-was re-verified at full depth on this geometry (3/3 at the context limit).
+margin with a fill test of your own before promising co-tenants anything.
+The shipped 2048 pair halves the 4096 transient. The current shipped
+cold-fill wall is ~85 s on a 350K fill (see Benchmarks); the older
+threshold sweep (2048/1024/0 at ~89/110/76 s) is FIXLOG 44.
+Long-context retrieval was re-verified at full depth on this geometry
+(3/3 at the context limit).
 
 ### One posture, documented alternates
 
 The recipe ships **one** posture; nothing here is a profile switch. If your
 traffic differs, change the one knob and restart:
 
-- **`--long-prefill-token-threshold 1024`** — arrivals back to ~1 s; deep
-  fills ~110 s. Set `VLLM_DS41_BOOST_CHUNK_TOKENS=1024` with it (the root fix's
-  R8 clause would otherwise widen the clip to 2048).
-- **`--long-prefill-token-threshold 0`** — fastest deep fill (~76 s); an
-  arrival beside it waits the whole fill.
+- **`--long-prefill-token-threshold 1024`** — the lower-threshold
+  alternate. The earlier serialized-prefill measurements were ~1 s arrivals
+  for ~110 s fills; the shipped profile has two slots and the boost, so
+  re-measure before adopting it. Also set `VLLM_DS41_BOOST_CHUNK_TOKENS=1024`;
+  otherwise the root fix's R8 clip widens the effective threshold up to the
+  step budget (see the config comments).
+- **`--long-prefill-token-threshold 0`** — the unclipped alternate. The
+  earlier serialized-prefill measurement was the fastest deep fill (~76 s);
+  an arrival beside a fill waits for it. Re-measure on the shipped profile.
 - **DSpark k=3 + `MAX_NUM_SEQS=12`** — ~10–15 % more aggregate at 4–8
   streams, c12 ~500; counting-class single-stream ~25–30 % lower. Set the
   two fields together in `SPEC_CFG`/`MAX_NUM_SEQS`; the root fix stays on.
-- **`VLLM_DS41_BOOST_CHUNK_TOKENS=2048`** is the shipped value; it is the
-  root fix's R8 input, not a second threshold.
+- **`VLLM_DS41_BOOST_CHUNK_TOKENS=4096`** is the shipped value; it is the
+  root fix's R8 input, not a second threshold. The 2048 step budget binds,
+  so the clip does not.
 - **Adaptive verification**, **mHC tile at a 2048 step**, and **sparknet**
   remain documented optional arms, not shipped defaults.
 
@@ -565,7 +600,7 @@ to 0 to fall back to the native path instead.
 
 ## Vision: built in, one flag
 
-The 1017 checkpoint carries a 32-layer ViT tower, and the fork ships the
+The checkpoint carries a 32-layer ViT tower, and the fork ships the
 matching image processor (constructed from the model config — no
 `preprocessor_config.json`). The tower is built unconditionally; serving
 it is one flag: `LIMIT_MM='{"image": 1024}'` (0 = text-only, tower
@@ -607,14 +642,15 @@ it:
   has since closed — see [Configuration](CONFIGURATION.md)).
 - **The 8-stream ceiling was the scheduler, not the drafter**: with two
   parallel prefills the engine interleaves prefill chunks into decode
-  steps and the spec path pays for the mixing — `PAR_PREFILLS=1` (one
-  serialized prefill) is what keeps the aggregate ladder at its carded
-  class (~420 at 8 streams, ~470 at 16 — the parallel form pays the
-  mixed-batch cudagraph cost, FIXLOG 28).
+  steps and the spec path pays for the mixing. Serializing prefills
+  (`PAR_PREFILLS=1`, one prefill slot) was the earlier serving tier that
+  kept decode batches pure (FIXLOG 19, 28); since v1.22.0 the shipped
+  profile runs two prefill slots, with the 0.1 share and v1.23.0's
+  large-prefill boost. See Benchmarks for the current card.
 - **The unused MTP hidden buffer is not allocated.** DSpark drafts from the
   target's auxiliary hidden states, so the target-side MTP hidden buffer —
-  `max_num_batched_tokens × hc_mult × hidden_size`, **160 MiB/rank** at the
-  shipped 4096-token budget — is never read. `patches/ds41mtpbuf2/` skips the
+  `max_num_batched_tokens × hc_mult × hidden_size`, **80 MiB/rank** at the
+  shipped 2048-token budget — is never read. `patches/ds41mtpbuf2/` skips the
   allocation and gives the model runner the collapsed-hidden-state fallback at
   the three accessor sites (otherwise the start-up dummy run would slice
   `None`). It is memory-only: no speed or quality change is claimed or expected.
@@ -631,17 +667,18 @@ it:
   pool size tried. Kernel-side draft levers moved 8-stream only a few
   percent; per-batch depths + serialization compose but drop the
   deep-prefill trough under the floor, so the shipped profile is the
-  plain k=5 drafter with one serialized prefill. Re-read on a k=3,
+  plain k=5 drafter with two parallel prefill slots. Re-read on a k=3,
   twelve-sequence posture that also ran a scheduler kit the recipe now
-  ships (its R8 clause clips the deep-prefill chunk to 2,048 tokens a step), as the one field `enable_adaptive_verification` in
-  `SPEC_CFG`, both ways in one window: about a tenth more aggregate at
+  ships (its R8 clause clips the deep-prefill chunk to 2,048 tokens a step),
+  as the one field `enable_adaptive_verification` in
+  `SPEC_CFG`, both ways in one run: about a tenth more aggregate at
   eight streams, a touch lower at one and four (inside the run's own
   scatter); warm deep-prefill walls and the gaps between tokens during a
   fill unchanged; draft acceptance a few percent lower; quality gates
   clean. With the field on, the engram host-hash kit declines spec steps,
   so the reading includes that fallback. It still costs memory: on four
   concurrent deep prefills the node's available memory bottoms about half
-  a GiB lower than on boots without it, the same shape in other windows.
+  a GiB lower than on boots without it, the same shape in other runs.
   Its known hazard — the workspace holding memory after idle — did not
   show in one reading: after ten idle minutes on that boot the true
   headroom still read about 1 GiB; that was read once, not through a long

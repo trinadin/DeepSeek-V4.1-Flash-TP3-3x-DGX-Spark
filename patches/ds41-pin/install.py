@@ -25,7 +25,7 @@ THREE visible-text anchors:
                     explicit batch >= 2 opts out), clear after the
                     coordinator free.
 
-File claims: block_pool.py + kv_cache_manager.py — disjoint from
+Files touched: block_pool.py + kv_cache_manager.py — disjoint from
 the scheduler kits and the engram kit
 (model files). Composes with both.
 

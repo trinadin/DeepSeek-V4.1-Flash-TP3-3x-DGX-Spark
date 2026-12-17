@@ -70,20 +70,22 @@ new value; there is no in-place hot switch.
 |---|---|---|
 | `DS41_W3` | `1` | `0` = stock MoE kernel files; the coded expert-scales kit is off. Costs the documented ~2.5 GiB/rank of weights-side memory. |
 | `DS41_ROOTFIX` | `1` | `0` = stock scheduler; the stale-prefill settle is off. |
-| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 input: the most prefill tokens one step may take. It is deliberately left at 4096 while the step budget is 2048, so the budget binds and the clip never does; raise it with the budget if the fill-first step pair is used. With a 1024 long-prefill threshold, do not lower the clip — it would then bind. |
+| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 input: the most prefill tokens one step may take. It is deliberately left at 4096 while the step budget is 2048, so the budget binds and the clip never does; raise it with the budget if the fill-first step pair is used. With a 1024 long-prefill threshold, set the clip to 1024 too — otherwise R8 widens the effective threshold up to the step budget. |
 | `DS41_MTPBUF2` | `1` | `0` = stock MTP hidden-buffer allocation and runner. |
 | `DS41_TOKENCACHE` | `1` | `0` = the stock whole-prompt encode; nothing is installed. Deleting the flag file (`/tmp/ds41-tokencache.enabled` in the container) disarms the running process without a restart. |
+| `DS41_ESCAPE` | `1` | `0` = the stock whole-prompt tokenize; the literal-tokenization block is not installed. With the piece cache on, the kit is installed after it; see `patches/ds41escape/README.md`. |
 | `DS41_PIN` | `1` | `0` = stock block recycling; the session-prefix pin is off. |
 | `DS41_ENGRAM_HOST_HASH` | `1` | `0` = stock GPU hash + D2H + event-sync path. |
 | `DS41_ENGRAM_HOST_HASH_STRICT` | `1` | `0` = self-check mismatch falls back to native; `1` fails the boot loudly. |
 | `VLLM_MXFP8_LINEAR_BACKEND` | `auto` | `cutlass` = stock LM-head kernel. |
 | `LOAD_FORMAT` | `b12x` | `safetensors` = conservative loader (slower, more page cache). |
 | `B12X_AUTOTUNE` | `0` | `1` = per-shape tuning (slower boots, arena risk under memory pressure). |
-| `PAR_PREFILLS` | `1` | above 1 needs the policy flag and changes the decode mixing. |
+| `PAR_PREFILLS` | `2` | two prefill slots; `1` is the serialized fallback and changes the decode mixing. |
 | `VLLM_ENABLE_ROCE_ALLREDUCE` + `SPARKNET_ROCE_TOPOLOGY` | unset | set both to arm the optional one-shot transport; one without the other is refused. The fenced NCCL `.so` is optional at boot and warns when absent. |
 
-`DS41_PIN`, `DS41_ROOTFIX`, `DS41_W3`, `DS41_TOKENCACHE`,
-`DS41_ENGRAM_HOST_HASH` and `DS41_MTPBUF2` are read by the bootstrap; the
+`DS41_PIN`, `DS41_ROOTFIX`, `DS41_W3`, `DS41_TOKENCACHE`, `DS41_ESCAPE`,
+`DS41_ENGRAM_HOST_HASH`, `DS41_MTPBUF2` and `DS41_TRIM` are read by the
+bootstrap; the
 remaining switches are read by the engine.
 
 The KV reservation (`KV_CACHE_MEMORY_BYTES`) and the step budget
@@ -145,7 +147,7 @@ reading.
 3. `stage-env` → one stream per box, `KIT-MD5` verified, tools/docs staged.
 4. `start --yes --wait` → blocks on `/health`; read the boot directory's
    `BOOT RESULT`.
-5. `warm` → plain + spec request, then the seven log patterns over six kits; `READY` is the
+5. `warm` → plain + spec request, then the kit install/self-check markers; `READY` is the
    gate.
 6. Run `docs/VALIDATION.md` gates 1–11.
 7. Read the memory floor and set the reserve/valve if this node carries the

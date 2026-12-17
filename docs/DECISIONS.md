@@ -15,7 +15,9 @@ The admission clip is monotonic and the recipe picks the middle:
 
 The 2048 point gives up ~0.8 s of arrival latency against 1024 and takes
 ~20% off the deep-fill wall, with no change to decode throughput, quality or
-memory. The alternates are documented in
+memory. The 0 and 1024 rows are the earlier serialized-prefill
+measurements; the shipped profile has two prefill slots and the boost, so
+re-measure before adopting an alternate. The alternates are documented in
 [`ARCHITECTURE.md`](ARCHITECTURE.md); they are **manual edits, not profiles**.
 
 ## DSpark k=5 and `MAX_NUM_SEQS=8` stay the default
@@ -31,7 +33,8 @@ The stale-prefill reservation class is a real long-session failure mode: a
 client disconnect during a deep prefill could leave a short request unable
 to win a turn for minutes while the lane looked healthy. The kit is inert on
 healthy traffic and one `DS41_ROOTFIX=0` away from stock. Its R8 input is
-pinned at 2048 so it cannot silently widen the shipped threshold.
+pinned at 4096 above the 2048 step budget, so the clause is inert in the
+shipped posture.
 
 ## No API key, no TLS in the process
 
@@ -48,12 +51,13 @@ self-built fenced NCCL `.so` and a per-pair topology step. The default boot
 must work on stock PYNCCL; the transport is an opt-in arm, documented in
 [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
-## mHC is manual and inert at 4096
+## mHC is manual and not launcher-wired
 
-The tile is a real ~1.9× projection gain at a 2048/8192 plan capacity. At the
-4096 step the vendor's branch already selects the tile, and at the shipped 2048
-step the plan does too; wiring the kit would add surface for no measured gain. It stays a manual kit for
-someone who changes the step and plan capacity together.
+The tile is a real ~1.9× projection gain at a 2048/8192 plan capacity. The
+vendor geometry is selected only at exactly a 4096 plan; at the shipped 2048
+step the fallback tile runs, so this kit would change the shipped tile if
+installed. It remains an optional, launcher-unwired manual kit; wiring it into
+the shipped profile would be a serving change and needs its own validation.
 
 ## Adaptive verification is off
 
@@ -66,7 +70,7 @@ single-stream and memory are the shipped priorities. Off by default.
 delta. 1024 was validated but reverted for headroom; leave it alone unless
 your context/posture is different.
 
-## KV is 4.8 GiB at the 4096 step
+## KV is 4.8 GiB at the 2048 step
 
 The pool is sized to keep the box interactive under a large reservation, not
 to maximize token count. The step budget is the memory lever; the KV

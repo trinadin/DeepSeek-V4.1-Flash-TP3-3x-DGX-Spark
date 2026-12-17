@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install/revert the DSpark MTP hidden-buffer skip (160 MiB/rank).
+"""Install/revert the DSpark MTP hidden-buffer skip (80 MiB/rank at the 2048-token budget).
 
 DSpark drafts from the target's aux hidden states; the pre-hc_head MTP hidden
 buffer (max_num_batched_tokens x hc_mult x hidden_size) is not consumed on that

@@ -79,7 +79,7 @@
       "requested_block_size": 256,
       "enable_prefix_caching": "True",
       "sliding_window": "128",
-      "max_num_batched_tokens": 4096,
+      "max_num_batched_tokens": 2048,
       "allreduce_backend": "PYNCCL",
       "tiny_decode_env": 0
     },

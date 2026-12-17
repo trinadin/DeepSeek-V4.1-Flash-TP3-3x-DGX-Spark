@@ -5,20 +5,20 @@ pinned image: a one-line change to flashinfer's mHC tuning default that
 promotes the tile geometry the vendor already ships for hidden-5120 models
 at exactly 4096 prefill tokens (`M64/N24/K64`, two TMA stages, four
 K-splits) to **every plan of 2048 tokens or more**. It is not installed by
-the launcher, and at the shipped 4096-token step the vendor branch is
-already selected, so the patch is inert there. It is useful only on the
-commented 2048/8192 fallback, where the fallback tile otherwise runs.
+the launcher. At the 4096 fill-first alternative the vendor branch is
+already selected, so the patch is inert there; at the shipped 2048 step
+the fallback tile otherwise runs.
 
 ## Why
 
-The mHC plan capacity is the engine's batched-token budget, so a lane
-running 2048-token prefill steps compiles its mHC plans from the
+The mHC plan capacity is the engine's batched-token budget, so a serving
+profile running 2048-token prefill steps compiles its mHC plans from the
 *fallback* branch — a tile the engine's **own tuner predicates reject**
 for this shape class (the predicate algebra demands wider N-tiles at
 prefill token counts). The good geometry already exists in the same file,
-one branch away, shipped by the vendor for the 4096 case. At the shipped
-4096 step the engine selects that branch directly; this kit does not
-change the shipped lane.
+one branch away, shipped by the vendor for the 4096 case. Since v1.23.0
+the shipped step pair is 2048, so the fallback branch is the shipped
+route; this kit remains an optional manual arm, not a bootstrap install.
 
 Measured on the fallback shape (a rank-0 profile of 8×2048-token chunks,
 whole-cycle normalized): the projection kernel runs **~2×** with the

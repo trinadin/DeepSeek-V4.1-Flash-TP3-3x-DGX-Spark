@@ -4,11 +4,11 @@ DSpark drafts from the target model's auxiliary hidden states. The engine
 still allocates a target-side MTP hidden buffer, sized
 `max_num_batched_tokens × hc_mult × hidden_size`, for the inherited
 `get_mtp_target_hidden_states()` accessor; with DSpark the accessor returns
-`None`, so the buffer is never consumed. At the shipped 4096-token budget,
+`None`, so the buffer is never consumed. At the shipped 2048-token budget,
 `hc_mult=4` and `hidden_size=5120` in bf16, that is
 
 ```text
-4096 × 4 × 5120 × 2 B = 167,772,160 B = 160 MiB per rank
+2048 × 4 × 5120 × 2 B = 83,886,080 B = 80 MiB per rank
 ```
 
 Skipping the allocation alone is not enough: the model runner calls the
@@ -27,7 +27,7 @@ present, so the fallback is the unused branch on this path.
 
 ## What it buys
 
-**160 MiB per box less allocated memory** (480 MiB across the three-box
+**80 MiB per box less allocated memory** (240 MiB across the three-box
 lane), at no expected change to speed or quality. The buffer was a
 persistent tensor; the arithmetic is source-exact. A single boot cannot
 prove a `MemAvailable` step because fresh boots of the same bytes vary by

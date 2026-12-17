@@ -2,6 +2,16 @@
 
 All figures are single-boot point estimates on this hardware class. The reference posture is the shipped profile (see the README); transport-armed decode rows are noted in the table. The 2048-threshold and root-fix rows now have a full public-stack card (2026-12), below.
 
+## The v1.24.0 checkpoint update
+
+v1.24.0 moves the base checkpoint to DeepSeek-V4.1-Flash-1214 and enables the
+literal-tokenization fix; every tuned serving constant is carried unchanged, and
+the only config values that change are the checkpoint path and the new
+`DS41_ESCAPE` switch (see
+[CONFIGURATION](CONFIGURATION.md#the-v1240-checkpoint-update)). The carded
+rows on this page were measured on the 1017 checkpoint and are not re-measured
+here; v1.24.0 makes no new speed claim.
+
 ## Public-stack card (2026-12)
 
 One fresh boot of the **published v1.17.0 configuration** (clean checkpoint,
@@ -105,7 +115,7 @@ the "capacity overlay" below — DSpark k=5, **two parallel prefill slots**, the
 | Aggregate decode (counting-task, idle lane) | 1× **~105** · 4× **~270** · 8× **~420** · 16× **~470 tok/s** (prose-class spanning ~65–95 across the ladder; zero preemptions) |
 | Deep-prefill wall (cold ~350K, this hardware class) | **~85 s at the shipped 2048 step pair** (the step's price against ~76 s at 4096); the 1024 step was measured and not adopted (~112 s for another 0.3 s off the stall), the 1024 arrival threshold is ~110 s, the unclipped point ~76 s |
 | Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired **2048** layer (with the coded expert-scales kit, the shipped default) is half the 4096 transient that held worst-moment available memory in a ~0.6–0.8 GiB band across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
-| DSpark MTP hidden buffer | **160 MiB/rank less allocation** (4096 × 4 × 5120 × 2 B), source-exact; no speed claim — see [Speculative decode](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial) and `../patches/ds41mtpbuf2/` |
+| DSpark MTP hidden buffer | **80 MiB/rank less allocation** (2048 × 4 × 5120 × 2 B), source-exact; no speed claim — see [Speculative decode](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial) and `../patches/ds41mtpbuf2/` |
 | Front-end memory over long sessions | with the tokenizer piece cache on (shipped): roughly an eighth of a GiB of growth over three sessions to ~420K tokens, against roughly half a GiB with the stock encode — token ids identical; measured on an alternate-weights build under the concurrent-serving tier with `--long-prefill-token-threshold` at its manual alternate of 1024 (this recipe ships 2048) — see [the kit](../patches/ds41tokencache/README.md) and FIXLOG 48 |
 | Arrival TTFT of a NEW short chat beside any deep prefill | **~2 s with the boost off; ~15–20 s at the shipped boost**, which holds prefill three steps in four while a >=32K fill is in flight, so a small request queues behind it. That is the boost's second price and it is deliberate. A session resumed with a large cold context pays its own prefill first — see the cold-start row |
 | Decode beside a deep prefill | **~15–20 tok/s** per stream with a **~0.9 s worst gap** when no large fill is in flight. **With a >=32K fill in flight the streaming chat drops to about 2 s per token** (measured 48 ms → ~2.05 s median, 2.8 s worst) until it lands: that is what buys a cold start in two minutes instead of twelve |
@@ -153,7 +163,7 @@ differ:
 | `--kv-cache-memory-bytes` | `4.8g` | `0.5g` |
 | `--gpu-memory-utilization` | `0.85` | `0.87` |
 | `--max-num-seqs` | `8` (or `16` serving) | `2` |
-| `--max-num-batched-tokens` | `4096` (shipped) | `4096` |
+| `--max-num-batched-tokens` | `2048` (shipped) | `4096` |
 | `--max-model-len` | `1048576` | `auto` |
 | speculative decode | dspark k=5 | dspark, 7 tokens |
 | `--load-format` | `b12x` | `b12x` |

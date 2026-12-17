@@ -184,7 +184,7 @@ Run it after the engine is up — the in-container identity gate runs
 **Posture-scoped expectation.** The manifest's `spec_decode` entry is
 pinned at the shipped serving profile's `SpeculativeConfig(method='dspark',
 model='/model', num_spec_tokens=5)`, matching the engine's own startup-dump
-format; its `max_num_batched_tokens` entry is the shipped 4096. If you switch either
+format; its `max_num_batched_tokens` entry is the shipped 2048. If you switch either
 posture, read the new startup line and update `resolved_backends.expect` in
 `launch/tp3-kit/engine-identity.json` (the check interpolates the expected
 value into a value-bearing log marker, so a guessed string fails). Switching
@@ -219,7 +219,7 @@ first run against a lane you are accepting, so the allowance
 actually produces rather than left as a guess.
 
 It sends a `max_num_batched_tokens + 10`-token prefill three times —
-~4.1k at the shipped 4096 budget, not 8k. Run it against a lane you are
+~2.1k at the shipped 2048 budget. Run it against a lane you are
 accepting, not against one carrying production traffic.
 
 ## 10. Vision round-trip (skip only when LIMIT_MM=0)
@@ -244,7 +244,7 @@ curl -s http://HEAD_IP:8600/v1/chat/completions \
 
 ## 11. Runtime kit log lines
 
-The boot installs six post-gate kits. Their install/self-check lines are
+The boot installs the post-gate runtime kits. Their install/self-check lines are
 the only direct evidence that they armed; a stock boot can still pass every
 HTTP gate, which is how the v1.13.0 W3 regression slipped through. Run this
 after the first generation requests (the engram self-check latches on the
@@ -252,7 +252,7 @@ first plain and first spec batch):
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep -E \
-  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|\[ds41-fork\] tokenization piece cache installed|DS41 host engram hash self-check PASSED'
+  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|\[ds41-fork\] tokenization piece cache installed|\[ds41-fork\] V4.1 literal tokenization installed|\[ds41-fork\] idle trim installed|DS41 host engram hash self-check PASSED'
 ```
 
 Expected, one per armed kit:
@@ -268,6 +268,13 @@ Expected, one per armed kit:
   kit is armed, not that requests reach it; the engagement line,
   `DS41-TOKENCACHE serving: first call over …`, appears once a prompt of
   20K characters or more has been served.
+- `[ds41-fork] V4.1 literal tokenization installed + verify PASS + golden PASS +
+  shape PASS` — the literal-tokenization block is installed and the live
+  tokenizer class inherited it. The installer accepts the pristine or the
+  piece-cache tokenizer base; a boot exercises the base that is active, and
+  the golden stage covers the 1214 tool-result turn rule.
+- `[ds41-fork] idle trim installed + golden test PASS (API server only, pid
+  gate)` — the idle trim is armed in the API server.
 - `DS41 host engram hash self-check PASSED on a plain batch` **and** `…
   on a spec batch` (the spec line appears once DSpark has run).
 
@@ -277,7 +284,7 @@ fell back after a self-check mismatch; look for `SELF-CHECK FAILED` in the
 boot directory (`~/ds41-flash-tp3/boots/<timestamp>/head.log`, or the
 legacy `/tmp/ds41-boot-head.log`). The shipped default is strict (a
 mismatch fails the boot), so the fallback path is opt-in. With the shipped
-defaults all six are on; a deliberate `DS41_*=0` makes the corresponding
+defaults all of these are on; a deliberate `DS41_*=0` makes the corresponding
 line legitimately absent.
 
 ## Pass criteria

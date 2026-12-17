@@ -24,13 +24,13 @@
 # SERVE LINE (the shipped posture in config/cluster.env): gmu 0.85,
 # kv-cache-memory-bytes 4.8g (with the capacity overlay the pool reads
 # ~5.1M tokens at 1M; quote BLOCKS as the invariant), ctx 1048576 (1M;
-# the reservation pins the pool, not ctx), ONE serialized prefill + the
-# 2048 long-prefill threshold (a new chat's first token beside any deep
-# prefill lands in ~1.8 s; the 1024 alternate is ~1 s at a ~110 s fill),
-# a static decode-under-prefill share of 0.2
-# plus the shipped 4096/step prefill layer (a short request DECODING
-# beside that same prefill: ~1.4 -> ~25 tok/s; the measured ladder sits
-# on the PREFILL_COMPUTE_SHARE comment),
+# the reservation pins the pool, not ctx), two parallel prefill slots with the
+# 2048 long-prefill threshold, the large-prefill boost on (a small chat
+# arriving beside a running deep fill queues while the boost holds prefill
+# three steps in four), a static decode-under-prefill share of 0.1 plus the
+# shipped 2048 step pair (a short request DECODING beside that same prefill:
+# ~2 s/token while the fill runs; the measured ladder sits on the
+# PREFILL_COMPUTE_SHARE comment),
 # b12x kernel autotune OFF (heuristic plans ship as prebuilt
 # cubins; boots in roughly half the tuned time, decode parity, a few
 # percent slower one-time cold prefill), DSpark speculative decode k=5
@@ -122,7 +122,7 @@ image_layers_sha() {
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "[ds41-fork] IMAGE NOT PRESENT LOCALLY: $IMAGE" >&2
   echo "[ds41-fork]   reconcile it deliberately first (docker pull $IMAGE) —" >&2
-  echo "[ds41-fork]   a boot window must not trigger a ~10 GB download." >&2
+  echo "[ds41-fork]   a boot must not trigger a ~10 GB download." >&2
   exit 1
 fi
 LAYERS_SHA="$(image_layers_sha "$IMAGE" 2>/dev/null || true)"
@@ -157,31 +157,27 @@ GMU="${GMU:-0.85}"                        # the eugr recipe's proven budget
 CTX="${CTX:-1048576}"                     # 1M, measured and kept: pool bytes/blocks unchanged (kv-cache-memory-bytes
                                           # pins them); decode in band; deep-prefill admission proven to ~900K with
                                           # the trough well above the floor. The engine's token figure scales with
-                                          # max_model_len; with the capacity overlay the figure is ~5.1M at the shipped 4096 step budget.
+                                          # max_model_len; with the capacity overlay the figure is ~5.1M at the shipped 2048 step budget.
                                           # Quote BLOCKS as the invariant. Do NOT lower without a new boot result.
-MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-4096}"
-MNBT="${MNBT:-${MAX_NUM_BATCHED_TOKENS}}"   # chunked-prefill batch width. 16384 REJECTED (worker OOM during compile at gmu 0.85); 4096 is shipped, 8192 the bare fallback. Retest only with a memory plan
+MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-2048}"
+MNBT="${MNBT:-${MAX_NUM_BATCHED_TOKENS}}"   # chunked-prefill batch width. 16384 REJECTED (worker OOM during compile at gmu 0.85); 2048 is shipped (v1.23.0), with 4096 the full-budget fallback. Retest only with a memory plan
 if [ "$MNBT" != "$MAX_NUM_BATCHED_TOKENS" ]; then
   echo "[ds41-fork] REFUSING: MNBT=$MNBT but MAX_NUM_BATCHED_TOKENS=$MAX_NUM_BATCHED_TOKENS (one setting, two names)" >&2
   exit 1
 fi
 LIMIT_MM_DEFAULT='{"image": 1024}'  # single-quoted literal: a brace-bearing default must never sit inside a ${VAR:-...} expansion; 1024 = max_model_len // 1024 tokens-per-image — the natural ceiling (the context window is the only image limit)
 LIMIT_MM="${LIMIT_MM:-$LIMIT_MM_DEFAULT}"               # vision: images per prompt (0 = tower stubbed); each image caps at 1,024 tokens, so 1024 == the context window as the only limit
-# Serialized prefills ("1") ship: one prefill at a time keeps decode
-# batches pure, which the speculative path pays for directly (measured:
-# the 8-stream aggregate reads its carded ~420 tok/s class (the
-# parallel form pays the mixed-batch cudagraph cost)) and the threshold flag gives a new chat its ~1 s first
-# token. Counts above 1 require the policy knob below (engine-side
-# validation) and were the retired capacity form's posture — FIXLOG
-# 19-21.
+# Two parallel prefills ship (v1.22.0; FIXLOG 51). Counts above 1 require
+# the policy knob below (engine-side validation); "1" is the serialized
+# alternate whose older measurements are in FIXLOG 19-21.
 PAR_PREFILLS="${PAR_PREFILLS:-2}"
 PREFILL_POLICY="${PREFILL_POLICY:-decode-aware}"
-# Decode-under-prefill share — KEEP (measured 2026-11): 0.2 static + 4096/step cap;
-# see the bootstrap comment for the measured why. Empty ("") = legacy behavior:
+# Decode-under-prefill share — shipped at 0.1 with the 2048 step pair
+# (v1.23.0); the 0.2/4096 history and measured ladder follow below. Empty ("") = legacy behavior:
 # the ENGINE flag is then omitted (no --prefill-compute-share), though the
 # container's ENV still carries an empty PREFILL_COMPUTE_SHARE.
-PREFILL_COMPUTE_SHARE="${PREFILL_COMPUTE_SHARE-0.2}"
-PREFILL_TOKENS_PER_STEP="${PREFILL_TOKENS_PER_STEP:-4096}"
+PREFILL_COMPUTE_SHARE="${PREFILL_COMPUTE_SHARE-0.1}"
+PREFILL_TOKENS_PER_STEP="${PREFILL_TOKENS_PER_STEP:-2048}"
 # The b12x loader (KEEP, 2026-11): routes checkpoint views through an
 # asynchronous read ring (O_DIRECT bounce buffers on GB10 - read_mode=auto
 # resolves to "bounce" because capabilities(0).host_page_tables == 1), and cut
@@ -223,7 +219,7 @@ SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-${ALIAS_NAME:-main}}"
 TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-deepseek_v41}"
 REASONING_PARSER="${REASONING_PARSER:-deepseek_v41}"
 DIST_MASTER_PORT="${DIST_MASTER_PORT:-25000}"
-MODEL_DIR="${MODEL_DIR:-$HOME/models/deepseek-v4.1-flash-1017-1bae0e10}"
+MODEL_DIR="${MODEL_DIR:-$HOME/models/deepseek-v4.1-flash-1214-1589ebaa}"
 CONTAINER_NAME="${CONTAINER_NAME:-ds41-flash-tp3}"
 EXTRA_SERVE_ARGS="${EXTRA_SERVE_ARGS:-}"
 # Fabric selectors — site-specific; fill them in before booting. The guard
@@ -272,6 +268,7 @@ MTPBUF2_KIT_DIR="${MTPBUF2_KIT_DIR:-$PATCH_ROOT/ds41mtpbuf2}"
 ENGRAM_KIT_DIR="${ENGRAM_KIT_DIR:-$PATCH_ROOT/engram-host-hash}"
 ROOTFIX_KIT_DIR="${ROOTFIX_KIT_DIR:-$PATCH_ROOT/ds41-rootfix}"
 TOKENCACHE_KIT_DIR="${TOKENCACHE_KIT_DIR:-$PATCH_ROOT/ds41tokencache}"
+ESCAPE_KIT_DIR="${ESCAPE_KIT_DIR:-$PATCH_ROOT/ds41escape}"
 TRIM_KIT_DIR="${TRIM_KIT_DIR:-$PATCH_ROOT/ds41trim}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
@@ -352,7 +349,7 @@ if [ -f /kit/overlay/vllm/v1/core/kv_cache_utils.py ]; then
   cp /kit/overlay/vllm/v1/kv_cache_interface.py \
      /usr/local/lib/python3.12/dist-packages/vllm/v1/kv_cache_interface.py
   # apply-time self-check: the named attributes
-  # must exist in the PINNED image before the window is spent
+  # must exist in the PINNED image before the boot is spent
   python3 - <<'OV'
 from vllm.v1.kv_cache_interface import SlidingWindowSpec
 from vllm.config.vllm import VllmConfig
@@ -479,7 +476,7 @@ fi
 # never consumed. The kit skips the allocation and gives the three model-runner
 # accessor sites the collapsed-hidden-state fallback, so the start-up dummy run
 # and decode do not slice None. Gated by DS41_MTPBUF2 (shipped default 1);
-# DS41_MTPBUF2=0 keeps the stock allocation and runner. 160 MiB/rank.
+# DS41_MTPBUF2=0 keeps the stock allocation and runner. 80 MiB/rank.
 if [ "${DS41_MTPBUF2:-1}" = "1" ]; then
   if [ ! -f /kit-mtpbuf2/install.py ]; then
     echo "[ds41-fork] DS41_MTPBUF2=1 but /kit-mtpbuf2/install.py is ABSENT" >&2
@@ -493,7 +490,7 @@ if [ "${DS41_MTPBUF2:-1}" = "1" ]; then
   python3 /kit-mtpbuf2/install.py \
     --vllm-root /usr/local/lib/python3.12/dist-packages/vllm \
     --verify --expect patched || exit 1
-  echo "[ds41-fork] DSpark MTP buffer skipped (160 MiB/rank) + fallback installed + pin verify PASS"
+  echo "[ds41-fork] DSpark MTP buffer skipped (80 MiB/rank) + fallback installed + pin verify PASS"
 fi
 
 # The engram host-hash kit (patches/engram-host-hash/): computes the 24
@@ -568,6 +565,28 @@ if [ "${DS41_TOKENCACHE:-1}" = "1" ]; then
     --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
   : > "${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled}"
   echo "[ds41-fork] tokenization piece cache installed + golden test PASS (armed: ${DS41_TOKENCACHE_FLAG:-/tmp/ds41-tokencache.enabled})"
+fi
+
+# The 1214 literal-tokenization escape (patches/ds41escape/): an append-only
+# delta on tokenizers/deepseek_v41.py, installed after the piece cache when
+# both are armed. The wrapper tokenizes an escaped prompt locally and returns
+# token ids, so the renderer never re-tokenizes marker text. STRICT: install,
+# verify, shape and the vendor-derived golden must all pass.
+if [ "${DS41_ESCAPE:-1}" = "1" ]; then
+  if [ ! -f /kit-escape/install.py ] || [ ! -f /kit-escape/escape_block.py ]; then
+    echo "[ds41-fork] DS41_ESCAPE=1 but /kit-escape/install.py is ABSENT" >&2
+    exit 1
+  fi
+  _sp=/usr/local/lib/python3.12/dist-packages
+  python3 /kit-escape/install.py \
+    --vllm-root "$_sp/vllm" --model-dir /model --apply || exit 1
+  python3 /kit-escape/install.py \
+    --vllm-root "$_sp/vllm" --model-dir /model --verify || exit 1
+  python3 /kit-escape/shape_check.py \
+    --vllm-root "$_sp/vllm" --model-dir /model || exit 1
+  ( cd /kit-escape && python3 golden_test.py \
+      --vllm-root "$_sp/vllm" --model-dir /model ) || exit 1
+  echo "[ds41-fork] V4.1 literal tokenization installed + verify PASS + golden PASS + shape PASS"
 fi
 
 # The idle trim (patches/ds41trim/): the API server builds a tokenizer working set of
@@ -689,7 +708,7 @@ fi
 # 1.6-4.3s TTFT (boot the pre-change record). Set PREFILL_COMPUTE_SHARE="" to restore the
 # legacy behavior.
 if [ -n "${PREFILL_COMPUTE_SHARE:-}" ]; then
-  PREFILL_FLAGS="${PREFILL_FLAGS} --prefill-compute-share ${PREFILL_COMPUTE_SHARE} --max-num-prefill-tokens-per-step ${PREFILL_TOKENS_PER_STEP:-4096}"
+  PREFILL_FLAGS="${PREFILL_FLAGS} --prefill-compute-share ${PREFILL_COMPUTE_SHARE} --max-num-prefill-tokens-per-step ${PREFILL_TOKENS_PER_STEP:-2048}"
 fi
 MOE_FLAG=""
 if [ -n "${MOE_BACKEND:-}" ]; then
@@ -921,6 +940,7 @@ run_args=(
   -v "${ENGRAM_KIT_DIR}":/kit-engram:ro \
   -v "${ROOTFIX_KIT_DIR}":/kit-rootfix:ro \
   -v "${TOKENCACHE_KIT_DIR}":/kit-tokencache:ro \
+  -v "${ESCAPE_KIT_DIR}":/kit-escape:ro \
   -v "${TRIM_KIT_DIR}":/kit-trim:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
@@ -988,12 +1008,13 @@ run_args=(
   -e DS41_TOKENCACHE_VERIFY_MAXCHARS="${DS41_TOKENCACHE_VERIFY_MAXCHARS:-65536}"
   -e DS41_TOKENCACHE_LOG_EVERY="${DS41_TOKENCACHE_LOG_EVERY:-4096}"
   -e DS41_TOKENCACHE_LOG_SECONDS="${DS41_TOKENCACHE_LOG_SECONDS:-600}"
+  -e DS41_ESCAPE="${DS41_ESCAPE:-1}"
   -e DS41_ROOTFIX="${DS41_ROOTFIX:-1}"
   -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-4096}"
   -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"
-  -e VLLM_DS41_TTFT_BOOST="${VLLM_DS41_TTFT_BOOST:-0}"
+  -e VLLM_DS41_TTFT_BOOST="${VLLM_DS41_TTFT_BOOST:-1}"
   -e VLLM_DS41_TTFT_BOOST_MIN_TOKENS="${VLLM_DS41_TTFT_BOOST_MIN_TOKENS:-32768}"
-  -e VLLM_DS41_TTFT_BOOST_MAX_S="${VLLM_DS41_TTFT_BOOST_MAX_S:-300}"
+  -e VLLM_DS41_TTFT_BOOST_MAX_S="${VLLM_DS41_TTFT_BOOST_MAX_S:-1800}"
   -e VLLM_DS41_PRIO_HIGH="${VLLM_DS41_PRIO_HIGH:--1}"
   # the budget sweep (2026-11): the per-window L2-prefetch fill budgets. GB10's L2 is
   # 24 MB and one layer's live working set is the WO + FFN + NEXT windows
@@ -1043,9 +1064,9 @@ run_args=(
   -e PREFILL_COMPUTE_SHARE="$PREFILL_COMPUTE_SHARE" -e PREFILL_TOKENS_PER_STEP="$PREFILL_TOKENS_PER_STEP"
   -e MALLOC_ARENA_MAX=2
   -e EXTRA_SERVE_ARGS="$EXTRA_SERVE_ARGS"
-  # The engine cost grid's instrument (servebench's engine_grid) lives
-  # behind the dev-mode collective RPC; it is used only while measuring
-  # an engine cost grid. Off by default.
+  # The engine cost grid's instrument lives behind the dev-mode collective
+  # RPC; it is used only for the recipe's engine cost-grid measurements.
+  # Off by default.
   -e VLLM_SERVER_DEV_MODE="${VLLM_SERVER_DEV_MODE:-0}"
   -v "$MODEL_DIR:/model:ro"
   -v "$KIT_DIR:/kit:ro"

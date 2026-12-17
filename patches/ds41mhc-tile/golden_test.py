@@ -7,7 +7,7 @@ torch-free `._kernels` stub, and asserts:
 
   1. the live file is in the expected lifecycle state and carries its byte pin;
      the counterpart state reconstructs byte-exactly from it (round-trip);
-  2. at the lane's real plan capacity (max_num_batched_tokens = 8192) and at
+  2. at a large plan capacity (max_num_batched_tokens = 8192) and at
      2048/4096 tokens, hidden 5120 resolves to the vendor's tuned geometry
      M64/N24/K64/2 stages/4 k-splits instead of the M32|M16/N8/K256/1-stage
      fallback (three N tiles re-streaming A, no pipelining);

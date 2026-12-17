@@ -15,16 +15,17 @@ THE FINDING (verified directly from the live image):
       everything else                    -> M16 N8  K256 stages1 ks1
       hidden == 5_120  and tokens == 4_096 -> M64 N24 K64  stages2 ks4   (tuned)
 
-  The lane's mHC plan capacity is `max_num_batched_tokens` (8192 in the
-  commented fallback, 4096 shipped; `_plan_for` falls back to the largest
-  prepared capacity for every smaller M). In the 8192 fallback the
-  2048-token prefill steps run the M32/N8/K256/stages1 kernel: three N tiles
-  over 24 mixes, one TMA stage, and `projection_k_splits=1`. At the shipped
-  4096 capacity the vendor's 4096 branch is already selected, so the patch
-  is inert there. The engine's own efficiency predicates REJECT
-  that geometry (`prefill_column_tiles` requires tile_n >= 24 at
-  max_tokens >= 2048; the tokens<2048 rows also fail `prefill_warp_layout`).
-  The fallback default is a config the tuner itself would filter out.
+  The serving profile's mHC plan capacity is `max_num_batched_tokens`
+  (the 4096 fill-first alternative plans at 4096, the shipped 2048 step at
+  2048; `_plan_for` falls back to the largest prepared capacity for every
+  smaller M). At the shipped 2048 capacity the 2048-token prefill steps run
+  the M32/N8/K256/stages1 kernel: three N tiles over 24 mixes, one TMA
+  stage, and `projection_k_splits=1`. At the 4096 fill-first capacity the
+  vendor's 4096 branch is already selected, so the patch is inert there.
+  The engine's own efficiency predicates REJECT that geometry
+  (`prefill_column_tiles` requires tile_n >= 24 at max_tokens >= 2048; the
+  tokens<2048 rows also fail `prefill_warp_layout`). The fallback default is
+  a config the tuner itself would filter out.
 
 THE CHANGE: promote the vendor's own measured 4096-token geometry to every
 hidden-5120 prefill plan (tokens >= 2048). One line:
@@ -44,9 +45,9 @@ EVIDENCE AT THE DESK (a rank-0 profile trace, 8x2048-token chunks):
   gram ~35%, finalize ~20%; each projection launch in the ~0.4-0.8 ms
   class, 40 launches per chunk).
   This patch can only move the project's share; the gram/finalize are not
-  tile-driven (their own arms are separate windows).
+  tile-driven (their own arms are separate measurements).
 
-FILE CLAIM: flashinfer/experimental/b12x/norm/mhc/_tuning.py — DISJOINT from
+Files touched: flashinfer/experimental/b12x/norm/mhc/_tuning.py — disjoint from
 every other kit shipped in this recipe (including patches/engram-host-hash/)
 and from the vllm tree. Composes with all of them.
 

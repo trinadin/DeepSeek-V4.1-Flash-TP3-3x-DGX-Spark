@@ -1,5 +1,39 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.24.0 — the DeepSeek-V4.1-Flash-1214 checkpoint and the literal-tokenization
+  fix)** — the base checkpoint moves from `deepseek-ai/DeepSeek-V4.1-Flash-1017 @ 1bae0e10`
+  to `deepseek-ai/DeepSeek-V4.1-Flash-1214 @ 1589ebaa`. The 1214 snapshot is 51 LFS files
+  verified against the Hub's sha256 manifest: ~510 GB / ~475 GiB in 48 shards, including two
+  ~101.5 GB Engram tables, plus three image assets. Its `tokenizer.json` and
+  `tokenizer_config.json` are byte-identical to the previous checkpoint; the chat
+  template changed. The new `patches/ds41escape/` kit, shipped on with
+  `DS41_ESCAPE=1`, installs
+  the reference encoder's literal-tokenization behavior: added-token spellings written by
+  the client stay text, the eight grounding tokens stay control only in assistant content,
+  reasoning and tool-call arguments, and a user message containing only tool results does
+  not start a new user turn. An escaped prompt returns token ids even when `tokenize=False`
+  so the generic renderer never re-tokenizes the marked text; prompts without such a
+  spelling keep the old text path and the tokenizer piece cache. Install, verify, shape and
+  six vendor-derived golden fixtures pass with and without the piece-cache patch.
+  **No serving constant changed except** `MODEL_DIR` (the checkpoint path
+  `.../deepseek-v4.1-flash-1214-1589ebaa`) and the new `DS41_ESCAPE=1`: the KV pool, context,
+  DSpark k=5, sequence cap 8, threshold 2048, prefill slots and share, 2048 step pair, boost,
+  trim, piece cache, session pin, engram hash, root fix, MTP-buffer skip, W3 and the
+  attention/MoE kernels are all carried from v1.23.1. The per-constant table is
+  in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#the-v1240-checkpoint-update). The carded
+  performance rows remain those of the 1017 checkpoint; this release is not a new speed
+  card. DeepSeek's reference encoder is MIT (notice at
+  `patches/ds41escape/LICENSE-DEEPSEEK`); the vLLM-adapted portions remain Apache-2.0.
+  Housekeeping: the launcher's fallback defaults and header comments now match the shipped
+  2048 step pair, 0.1 share and boost-on posture, and the operations switch table lists the
+  shipped two prefill slots and the new escape switch; the README's arrival phrase now
+  states the shipped boost's measured ~15–20 s price. The boot manifest and the
+  validation/benchmark tables that still named the 4096 step now match the shipped 2048
+  pair; the MTP-buffer arithmetic in the docs and kit messages, the older optional-kit
+  READMEs, and the architecture's prefill and prefill-slot paragraphs were corrected to
+  the two-slot, 2048-step, boost-on posture. With the config sourced, no runtime value
+  changes. FIXLOG 53.
+
 - **2026-12 (v1.23.1 — the boost's price in the table where it is looked for)** — documentation only. The
   "Served numbers" table and two operator pages still described the pre-boost posture: arrivals beside a
   deep fill at ~1.8 s (now ~2 s with the boost off, **~15-20 s** with it on, because prefill holds three
@@ -7,8 +41,7 @@
   half is true only when no large fill is in flight; **with one in flight the streaming chat drops to about
   2 s per token**), "one serialized prefill" (two slots ship), a ~89 s fill at 4096 (the 2048 pair ships at
   ~85 s), and the KV row's step/pool/ratio. No configuration changed; the v1.23.0 numbers all stand. Caught
-  by the same §3.2 claims read that cleared the release, in its closing pass over the untouched tables.
-  FIXLOG 52.
+  by a late documentation pass over the tables the change had not touched. FIXLOG 52.
 
 - **2026-12 (v1.23.0 — the step back to 2048, the share to 0.1, and a cold start in two
   minutes)** — three tuned values, each one variable away from v1.22.0. (1) The **step pair goes
@@ -54,7 +87,7 @@
   requests are in flight. It logs the MiB returned and the milliseconds the allocator was held; in a
   two-boot comparison on the same requests the front end settled about **340 MiB smaller**, the box had
   about **340 MiB more available memory**, and the trims returned roughly **1.7 GiB** of dead pages over
-  one window (median ~240 MiB, the largest ~630 MiB right after a four-way deep fill). The price does
+  one run (median ~240 MiB, the largest ~630 MiB right after a four-way deep fill). The price does
   not move: a solo deep fill was **1.00×**, the single-stream card 1.03× and 0.97× on its two arms,
   quality 14 of 14 both boots, and the streaming path is untouched because nothing on it changed.
   The kit is inert on an allocator without `malloc_trim` (jemalloc, mimalloc), where the allocator's
@@ -78,7 +111,7 @@
   shipped. The shipped speculative depth, sequence cap,
   long-prefill threshold and transport are unchanged from v1.19.0. The stream gate
   now requires a `delta` and rejects an `error` (an error-only stream also ends in
-  `[DONE]`), and Mac-side tests of the worker service go through the head tunnel.
+  `[DONE]`), and client-side tests of the worker service go through the head's published port.
   FIXLOG 49. **Status: reverted.** The head stock chat is the shipped posture; the
   experiment is kept for its receipts (the 2.8 GiB margin, the 3.7x long-prompt price,
   the one-chunk stream).

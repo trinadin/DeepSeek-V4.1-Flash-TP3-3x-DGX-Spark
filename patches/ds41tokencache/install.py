@@ -485,7 +485,7 @@ def _ds41_tc_serve(tok, text, kwargs, state):
     # silent while idle (no call, no line); one call once LOG_SECONDS have
     # passed fires it, so continuous use costs at most ~144 lines a day next
     # to the engine's own one-line-per-10-s metrics, and a short measurement
-    # window still shows one or two real lines.  LOG_SECONDS=0 disables the
+    # run still shows one or two real lines.  LOG_SECONDS=0 disables the
     # time rule, LOG_EVERY=0 the call rule, LOG_EVERY=1 logs every call (desk
     # tests).  Hot path adds only one monotonic clock read and these checks.
     now = time.monotonic()

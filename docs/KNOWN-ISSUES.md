@@ -31,6 +31,18 @@ upstream-side growth, not a recipe kit.** With the cache on, a fresh boot's
 margin still fell by about one and a half GiB in its first six hours of
 traffic. Mitigation is still a planned restart at a quiet point.
 
+## The literal-tokenization fix has deliberate limits
+
+`patches/ds41escape/` restores the 1214 reference encoder's treatment of
+client-written added-token spellings and the tool-result-only user turn. Two
+differences remain. A literal image-placeholder spelling in message text is
+ordinary text here while a real image part keeps its image token — the
+reference rejects that spelling, while upstream vLLM main follows this
+behavior. An escaped prompt also bypasses the tokenizer piece cache for that
+request; ordinary prompts are unaffected. See
+[`patches/ds41escape/README.md`](../patches/ds41escape/README.md) for the
+complete limits and pins.
+
 ## Vision counting drifts at large batch sizes
 
 Images are packed efficiently (96% image-cache hits in the carded runs), but

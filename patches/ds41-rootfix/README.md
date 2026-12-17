@@ -30,16 +30,20 @@ relevant env is already explicit:
 
 ```sh
 DS41_ROOTFIX=1
-VLLM_DS41_BOOST_CHUNK_TOKENS=2048
+VLLM_DS41_BOOST_CHUNK_TOKENS=4096
 ```
 
-The clause then reproduces the same 2048-token long-prefill threshold the
-recipe already ships. **If you set the threshold to 1024 instead, set
-`VLLM_DS41_BOOST_CHUNK_TOKENS=1024` too** — otherwise R8 raises the
-effective threshold back to 2048.
+The 2048 step budget binds, so this clause is inert in the shipped posture
+(the kit's own fallback, when the variable is unset, stays 2048).
+**If you set the threshold to 1024 instead, set
+`VLLM_DS41_BOOST_CHUNK_TOKENS=1024` too** — otherwise R8 widens the
+effective threshold up to the step budget. See the comments in
+`config/cluster.env`.
 
-The other carried clauses are off in the shipped posture:
-`VLLM_DS41_PAR1_REORDER` and `VLLM_DS41_TTFT_BOOST` both default to `0`.
+The other carried clauses are not enabled by this kit:
+`VLLM_DS41_PAR1_REORDER` stays off in the shipped posture, and
+`VLLM_DS41_TTFT_BOOST` ships on by the recipe's config since v1.23.0 (its
+in-code default remains `0`).
 `DS41_PREFILL_GUARD` must not be co-armed; the guard is a different kit on
 the same files.
 
