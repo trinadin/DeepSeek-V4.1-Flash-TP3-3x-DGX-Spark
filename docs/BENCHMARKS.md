@@ -1,6 +1,26 @@
 # Benchmarks and comparisons — ds41-flash-tp3
 
-All figures are single-boot point estimates on this hardware class. The reference posture is the shipped profile (see the README); transport-armed decode rows are noted in the table. The 2048-threshold and root-fix rows now have a full public-stack card (2026-12), below.
+All figures are single-boot point estimates on this hardware class and are
+reported with the conditions around them. The last full card was measured on
+the **1017 checkpoint** under the **pre-v1.25.0** profile (DSpark k=5,
+`MAX_NUM_SEQS=8`, threshold 2048); the cards state the transport posture of
+their decode rows. v1.25.0 changes the default depth, sequence cap and
+threshold and installs the mHC tile and admission gate. It does not present a
+new full card, so the historical rows below are not claims for the v1.25.0
+defaults.
+
+## The v1.25.0 profile update
+
+The shipped profile now uses DSpark k=3 with `MAX_NUM_SEQS=12`, the nominal
+1024 long-prefill threshold, the bootstrap-installed mHC tile and the
+front-door admission gate. The root-fix kit's R8 clause still governs the
+default-priority running-pass clip (see [Decisions](DECISIONS.md)). This
+release is a configuration and wiring alignment, not a new performance card.
+The last full card was taken on the 1017 checkpoint under the previous
+profile. The relative depth-dial and threshold trade-offs from the earlier
+measurements are in [Architecture](ARCHITECTURE.md); see
+[Configuration](CONFIGURATION.md#the-v1250-profile-update) for the exact
+config changes.
 
 ## The v1.24.0 checkpoint update
 
@@ -14,6 +34,10 @@ here; v1.24.0 makes no new speed claim.
 
 ## Public-stack card (2026-12)
 
+This card, and the sections below it, record measurements made before
+v1.25.0. They are retained for provenance, not as descriptions of the
+current defaults.
+
 One fresh boot of the **published v1.17.0 configuration** (clean checkpoint,
 DSpark k=5, `MAX_NUM_SEQS=8`, threshold 2048, root fix ON, MTP-buffer skip,
 engram host-hash, PYNCCL) on the three boxes. Instruments ran on the head
@@ -24,7 +48,7 @@ engram host-hash, PYNCCL) on the three boxes. Instruments ran on the head
 | Prose decode, c1 | **43.56 tok/s** (10 reps, 40.82–47.20) |
 | Prose decode, c4 | **93.04 tok/s** (10 reps, 87.12–99.15) |
 | Prose decode, c8 | **136.50 tok/s** (5 reps, 132.77–140.30) |
-| Prose decode, c12 | **115.49 tok/s** (5 reps, 113.04–118.08); the shipped `MAX_NUM_SEQS=8` queues four streams, so c12 is below c8 by construction |
+| Prose decode, c12 | **115.49 tok/s** (5 reps, 113.04–118.08); the then-shipped `MAX_NUM_SEQS=8` queued four streams, so c12 is below c8 by construction |
 | Deep fill, 350K nominal (~285K real tokens) | **80.3–80.8 s**, TTFT measured |
 | Arrival p50 beside that fill, **v1.22.0 posture** | **a few seconds** (measured 3.4–4.1 s beside two deep fills with `PAR_PREFILLS=2`; the pre-v1.22.0 rows above were carded at one prefill slot) |
 | Arrival p50 beside that fill | **1.48 s** (six small chats; 1.45–1.69 s) |
@@ -96,6 +120,10 @@ at a ~1.04M-token prompt inside a 4.8 GiB pool.
 
 ## Served numbers
 
+This table is the last full card, measured on the 1017 checkpoint before
+v1.25.0. The v1.25.0 default changes the depth, sequence cap, threshold and
+installed kits; these numbers are not re-cast for it.
+
 One **reference** profile (gmu 0.85, 1M context, kernel autotune off, engram
 on NVMe, host-hash kit installed). **Transport posture:** the
 decode-throughput rows (single-stream and 4/8/16 aggregate) are carded with
@@ -104,7 +132,7 @@ not. A stock quick-start boot
 runs PYNCCL and lands roughly the documented deltas lower — ~5% single-stream
 and ~12–15% on the two-stream aggregate (see [Transport](ARCHITECTURE.md#transport-nccl-today-one-shot-optional)).
 
-**The serving profile** (~4.8 GiB KV with the KV-accounting overlay —
+**The profile of the last full card** (~4.8 GiB KV with the KV-accounting overlay —
 the "capacity overlay" below — DSpark k=5, **two parallel prefill slots**, the
 **large-prefill boost on**, the 2048 long-prefill threshold and step pair,
 **root fix on**, `MAX_NUM_SEQS=8`):
@@ -116,7 +144,7 @@ the "capacity overlay" below — DSpark k=5, **two parallel prefill slots**, the
 | Deep-prefill wall (cold ~350K, this hardware class) | **~85 s at the shipped 2048 step pair** (the step's price against ~76 s at 4096); the 1024 step was measured and not adopted (~112 s for another 0.3 s off the stall), the 1024 arrival threshold is ~110 s, the unclipped point ~76 s |
 | Host memory under concurrent cold prefills | the transient scales with the **step budget**, not the chunk — see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever); the paired **2048** layer (with the coded expert-scales kit, the shipped default) is half the 4096 transient that held worst-moment available memory in a ~0.6–0.8 GiB band across a four-fill shape, and eight concurrent deep fills complete end to end; with `DS41_W3=0` the margin is materially thinner — card your own |
 | DSpark MTP hidden buffer | **80 MiB/rank less allocation** (2048 × 4 × 5120 × 2 B), source-exact; no speed claim — see [Speculative decode](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial) and `../patches/ds41mtpbuf2/` |
-| Front-end memory over long sessions | with the tokenizer piece cache on (shipped): roughly an eighth of a GiB of growth over three sessions to ~420K tokens, against roughly half a GiB with the stock encode — token ids identical; measured on an alternate-weights build under the concurrent-serving tier with `--long-prefill-token-threshold` at its manual alternate of 1024 (this recipe ships 2048) — see [the kit](../patches/ds41tokencache/README.md) and FIXLOG 48 |
+| Front-end memory over long sessions | with the tokenizer piece cache on (shipped): roughly an eighth of a GiB of growth over three sessions to ~420K tokens, against roughly half a GiB with the stock encode — token ids identical; measured on an alternate-weights build under the concurrent-serving tier with `--long-prefill-token-threshold` at 1024, which was then a manual alternate (the last card's profile used 2048; v1.25.0 records 1024 with the R8 override) — see [the kit](../patches/ds41tokencache/README.md) and FIXLOG 48 |
 | Arrival TTFT of a NEW short chat beside any deep prefill | **~2 s with the boost off; ~15–20 s at the shipped boost**, which holds prefill three steps in four while a >=32K fill is in flight, so a small request queues behind it. That is the boost's second price and it is deliberate. A session resumed with a large cold context pays its own prefill first — see the cold-start row |
 | Decode beside a deep prefill | **~15–20 tok/s** per stream with a **~0.9 s worst gap** when no large fill is in flight. **With a >=32K fill in flight the streaming chat drops to about 2 s per token** (measured 48 ms → ~2.05 s median, 2.8 s worst) until it lands: that is what buys a cold start in two minutes instead of twelve |
 | KV reservation / pool | **~4.8 GiB** → **~5.2M tokens (~5.0× at 1M)** at the shipped 2048 step budget — sized for headroom under load, not for the largest possible figure (see [The prefill step budget](ARCHITECTURE.md#the-prefill-step-budget-is-the-memory-lever)) |
@@ -125,7 +153,7 @@ the "capacity overlay" below — DSpark k=5, **two parallel prefill slots**, the
 
 (Figures are single-boot point estimates; boot-to-boot variance a few percent.
 `MAX_NUM_SEQS=16` extends the aggregate ladder but costs fill-time headroom;
-it is not the shipped default. The
+the last card's profile used 8, and v1.25.0 ships 12. The
 **capacity overlay** is a two-file patch the bootstrap installs before the
 boot gate: stock KV accounting charges every request the worst-case span
 of all its sliding-window groups; the overlay charges each request its
@@ -162,15 +190,15 @@ differ:
 |---|---|---|
 | `--kv-cache-memory-bytes` | `4.8g` | `0.5g` |
 | `--gpu-memory-utilization` | `0.85` | `0.87` |
-| `--max-num-seqs` | `8` (or `16` serving) | `2` |
+| `--max-num-seqs` | `12` (shipped) | `2` |
 | `--max-num-batched-tokens` | `2048` (shipped) | `4096` |
 | `--max-model-len` | `1048576` | `auto` |
-| speculative decode | dspark k=5 | dspark, 7 tokens |
+| speculative decode | dspark k=3 | dspark, 7 tokens |
 | `--load-format` | `b12x` | `b12x` |
 | linear / attention backend | unset — the engine's policy, gated | pinned `b12x` ×3 |
 
-Two rows are the thesis: upstream asks for ~10× less KV and 4× fewer
-sequences — a speed-shaped lane; this recipe asks for a large pool and a
+Two rows are the thesis: upstream asks for ~10× less KV and 6× fewer
+sequences (2 vs 12) — a speed-shaped lane; this recipe asks for a large pool and a
 pinned 1M context, with the drafter kept on top of the
 pool. Leaving the dense and attention backends unset is deliberate — the
 engine's own policy is what gate 8 audits; the MoE backend is the one

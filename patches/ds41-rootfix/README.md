@@ -33,19 +33,19 @@ DS41_ROOTFIX=1
 VLLM_DS41_BOOST_CHUNK_TOKENS=4096
 ```
 
-The 2048 step budget binds, so this clause is inert in the shipped posture
-(the kit's own fallback, when the variable is unset, stays 2048).
-**If you set the threshold to 1024 instead, set
-`VLLM_DS41_BOOST_CHUNK_TOKENS=1024` too** — otherwise R8 widens the
-effective threshold up to the step budget. See the comments in
+The shipped profile records a 1024 long-prefill threshold with a 4096 boost
+chunk. R8 raises the running-pass clip for priority<=0 requests to 4096;
+the 2048 step budget then bounds it, so the literal 1024 binds explicitly
+batch-prioritized requests. To make the literal 1024 bind for ordinary
+traffic, set `VLLM_DS41_BOOST_CHUNK_TOKENS=1024` and re-measure. The kit's
+own fallback, when the variable is unset, stays 2048. See the comments in
 `config/cluster.env`.
 
 The other carried clauses are not enabled by this kit:
 `VLLM_DS41_PAR1_REORDER` stays off in the shipped posture, and
 `VLLM_DS41_TTFT_BOOST` ships on by the recipe's config since v1.23.0 (its
 in-code default remains `0`).
-`DS41_PREFILL_GUARD` must not be co-armed; the guard is a different kit on
-the same files.
+Do not apply another scheduler-side kit over the same files.
 
 ## Install, verify, revert
 
@@ -85,7 +85,9 @@ scheduler markers).
 
 ## What this is not
 
-- It is not a throughput or quality change. On healthy traffic it is inert.
+- It is not a throughput or quality change. Its R8 priority-chunk clause
+  works with the long-prefill threshold as described above; the settle path
+  does nothing on healthy traffic.
 - It does not require a restart; a fresh container is required because the
   module is imported at startup.
 - It does not replace the memory-floor valve, the session-prefix pin, or the

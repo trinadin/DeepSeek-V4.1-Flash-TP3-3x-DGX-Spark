@@ -3,38 +3,39 @@
 The recipe ships **one** serving posture. This page records the choices that
 are easy to second-guess, and the alternate that remains a manual edit.
 
-## The long-prefill threshold is 2048
+## The long-prefill clip is set by the root-fix R8 clause
 
-The admission clip is monotonic and the recipe picks the middle:
+The shipped profile records `--long-prefill-token-threshold 1024`. The
+root-fix kit's R8 priority-chunk clause raises the running-pass clip for
+requests at priority<=0 (the default untagged request and higher) to
+`VLLM_DS41_BOOST_CHUNK_TOKENS` (4096); the 2048 step budget then bounds it.
+The literal 1024 binds explicitly batch-prioritized requests
+(`X-Vllm-Priority >= 1`). To make the 1024 clip bind for ordinary traffic,
+set the boost chunk to 1024; that is a different serving posture and needs
+its own measurements. The earlier one-slot threshold comparison (the
+2048-vs-1024 table) predates the two-slot, boost-on, R8 stack and is kept in
+[Benchmarks](BENCHMARKS.md) only as history.
 
-| threshold | cold ~350K fill | arrival beside it | what it is for |
-|---|---:|---:|---|
-| 0 (unclipped) | ~76 s | the whole fill | batch/deep work with no arrivals |
-| **2048 (shipped)** | **~85 s** | **~1.8 s** (~15–20 s at the shipped boost) | the balanced default |
-| 1024 | ~110 s | ~1 s | arrival-sensitive chat |
+## DSpark k=3 with 12 sequences is the default
 
-The 2048 point gives up ~0.8 s of arrival latency against 1024 and takes
-~20% off the deep-fill wall, with no change to decode throughput, quality or
-memory. The 0 and 1024 rows are the earlier serialized-prefill
-measurements; the shipped profile has two prefill slots and the boost, so
-re-measure before adopting an alternate. The alternates are documented in
-[`ARCHITECTURE.md`](ARCHITECTURE.md); they are **manual edits, not profiles**.
-
-## DSpark k=5 and `MAX_NUM_SEQS=8` stay the default
-
-k=3 with 12 sequences buys ~10–15% more aggregate at 4–8 streams and ~500
-tok/s at 12, but costs ~25–30% on counting-class single-stream. The default
-is the interactive single-stream posture; the k=3/12 form is a documented
-alternate, not a second shipped mode.
+The shipped profile pairs DSpark k=3 with `MAX_NUM_SEQS=12`. In the
+depth-dial measurements the pair buys roughly 10–15% more aggregate at 4–8
+concurrent streams and holds single-stream prose about flat, while counting-
+or repetition-style single-stream work loses roughly a quarter to a third.
+That is the trade this recipe takes; k=5 with 8 sequences is the documented
+counting-oriented alternate, not a second shipped mode. See
+[Architecture](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial).
 
 ## The root fix is on
 
 The stale-prefill reservation class is a real long-session failure mode: a
 client disconnect during a deep prefill could leave a short request unable
-to win a turn for minutes while the lane looked healthy. The kit is inert on
-healthy traffic and one `DS41_ROOTFIX=0` away from stock. Its R8 input is
-pinned at 4096 above the 2048 step budget, so the clause is inert in the
-shipped posture.
+to win a turn for minutes while the lane looked healthy. Its R8
+priority-chunk input is 4096; with the 2048 step budget, the running-pass
+clip for default-priority requests is the step budget rather than the
+literal 1024 threshold (see above). Apart from that threshold interaction,
+the settle path is inert on healthy traffic; `DS41_ROOTFIX=0` is the stock
+scheduler.
 
 ## No API key, no TLS in the process
 
@@ -51,13 +52,27 @@ self-built fenced NCCL `.so` and a per-pair topology step. The default boot
 must work on stock PYNCCL; the transport is an opt-in arm, documented in
 [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
-## mHC is manual and not launcher-wired
+## The mHC prefill tile is wired on
 
-The tile is a real ~1.9× projection gain at a 2048/8192 plan capacity. The
-vendor geometry is selected only at exactly a 4096 plan; at the shipped 2048
-step the fallback tile runs, so this kit would change the shipped tile if
-installed. It remains an optional, launcher-unwired manual kit; wiring it into
-the shipped profile would be a serving change and needs its own validation.
+The kit changes only the mHC prefill projection's tiling; at the shipped
+2048 step the fallback tile otherwise runs. v1.25.0 installs the kit after
+the boot gate with `DS41_MHC_TILE=1`; the golden test runs the image's own
+tuning predicates with the expected patched state, and the shape check
+requires the patched state. Set `DS41_MHC_TILE=0` to run the stock fallback.
+The projection-only measurement is recorded in the kit's README. The older
+"manual only" status was true through v1.24.0; it is not current.
+
+## The front-door admission gate is on
+
+A new generation request is held while the API server's `MemAvailable` is
+below 1200 MiB, polled every 250 ms in async sleeps, up to 180 s, and then
+admitted. It never refuses, does not delay `/health` or `/metrics`, and
+fails open if `/proc/meminfo` is unreadable. The shipped profile sets
+`DS41_ADMIT=1`; set `DS41_ADMIT=0` to leave the stock app and prove the
+middleware absent. `MemAvailable` is used only as a coarse low-water
+trigger; the valve's true headroom is the Normal-zone free-minus-min reading,
+and the boot probe uses its own reclaimable-memory formula. This gate is
+distinct from the scheduler's long-prefill admission threshold.
 
 ## Adaptive verification is off
 

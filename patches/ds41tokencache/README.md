@@ -31,9 +31,11 @@ whole-prompt encode reaches on every chat request.
 
 In a two-sided comparison on fresh boots — an alternate-weights build (the
 splice route in `docs/ARCHITECTURE.md`) under the concurrent-serving tier of
-the speculative-decode stack, with `--long-prefill-token-threshold` at its
-manual alternate of 1024 (this recipe ships 2048) — three sessions climbing
-to ~420K tokens:
+the speculative-decode stack, with `--long-prefill-token-threshold` at
+1024, which was then a manual alternate and is now the shipped literal
+threshold (root-fix R8 widens the default-priority running-pass clip to
+4096, bounded by the 2048 step budget) — three sessions climbing to ~420K
+tokens:
 
 | Front-end process | Stock encode | With the cache |
 |---|---|---|

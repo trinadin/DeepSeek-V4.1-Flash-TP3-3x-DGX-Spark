@@ -92,10 +92,9 @@ time curl -s http://HEAD_IP:8600/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"main","messages":[{"role":"user","content":"Write a detailed paragraph about ocean currents."}],"max_tokens":250,"temperature":0}' | \
   jq '.usage.completion_tokens'
-# expected: 250 tokens in a single-digit-second window. The shipped
-#           prose class is ~35-44 tok/s; the counting-class headline is
-#           ~105. This is a smoke gate, not a throughput gate — do not
-#           compare a prose run with the counting-class number.
+# expected: 250 tokens in a single-digit-second window. This is a smoke
+#           gate, not a throughput gate; carded numbers carry the profile
+#           that produced them in docs/BENCHMARKS.md.
 ```
 
 ## 6. KV pool (from boot log)
@@ -183,8 +182,9 @@ Run it after the engine is up — the in-container identity gate runs
 
 **Posture-scoped expectation.** The manifest's `spec_decode` entry is
 pinned at the shipped serving profile's `SpeculativeConfig(method='dspark',
-model='/model', num_spec_tokens=5)`, matching the engine's own startup-dump
-format; its `max_num_batched_tokens` entry is the shipped 2048. If you switch either
+model='/model', num_spec_tokens=3)`, matching the engine's own startup-dump
+format; its `max_num_batched_tokens` entry is the shipped 2048. v1.25.0
+moved the pin from 5 to 3 with the shipped depth. If you switch either
 posture, read the new startup line and update `resolved_backends.expect` in
 `launch/tp3-kit/engine-identity.json` (the check interpolates the expected
 value into a value-bearing log marker, so a guessed string fails). Switching
@@ -252,7 +252,7 @@ first plain and first spec batch):
 
 ```sh
 docker logs ds41-flash-tp3 2>&1 | grep -E \
-  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|\[ds41-fork\] tokenization piece cache installed|\[ds41-fork\] V4.1 literal tokenization installed|\[ds41-fork\] idle trim installed|DS41 host engram hash self-check PASSED'
+  '\[ds41-w3\] runtime installed|\[ds41-w3\] self-check PASS|\[ds41-fork\] session-prefix pin installed|\[ds41-fork\] DSpark MTP buffer skipped|\[ds41-fork\] root fix installed|\[ds41-fork\] tokenization piece cache installed|\[ds41-fork\] V4.1 literal tokenization installed|\[ds41-fork\] idle trim installed|\[ds41-fork\] front-door admission patched|\[ds41admit\] armed via .*pid 1\)|\[ds41-fork\] mHC prefill geometry installed|DS41 host engram hash self-check PASSED'
 ```
 
 Expected, one per armed kit:
@@ -275,6 +275,12 @@ Expected, one per armed kit:
   the golden stage covers the 1214 tool-result turn rule.
 - `[ds41-fork] idle trim installed + golden test PASS (API server only, pid
   gate)` — the idle trim is armed in the API server.
+- `[ds41-fork] front-door admission patched + verify PASS + golden PASS +
+  shape PASS` **and** `[ds41admit] armed via ... pid 1` — the gate is
+  installed and attached to the API server that serves. A shape-check line
+  from another pid is proof of the kit, not of the serving process.
+- `[ds41-fork] mHC prefill geometry installed + golden test PASS
+  (post-gate)` — the mHC prefill projection is using the promoted tile.
 - `DS41 host engram hash self-check PASSED on a plain batch` **and** `…
   on a spec batch` (the spec line appears once DSpark has run).
 

@@ -9,7 +9,7 @@ VLLM_DS41_BOOST_CHUNK_TOKENS. Both behavior arms are env-gated
 independently: DS41_ROOTFIX arms the install; VLLM_DS41_PAR1_REORDER=1 arms
 the reorder at runtime (default off = byte-identical scheduling).
 
-Mechanisms and anchors (the ds41guard discipline):
+Mechanisms and anchors:
 
   compute_fairness.py  anchor R1 (reset(), the file's last method):
       - reset() now also CLEARS both reservation deques (the missing drain:
@@ -36,18 +36,17 @@ settles it. A dispatched-but-never-recorded prefill quantum leaves the
 reservation in the deque and prefill_virtual_runtime pinned above decode's
 — select() then always returns decode while a newcomer sits at
 num_computed_tokens == 0 (Running: 2, Waiting: 0, prompt throughput 0.0).
-This kit closes the leak at the source; the prefill guard is a
-different kit on the same two files — they cannot co-arm: fly the root fix
-with DS41_PREFILL_GUARD unset and VLLM_DS41_PREFILL_STARVATION_STEPS=0.
+This kit closes the leak at the source. Do not apply another scheduler-side
+kit over the same files.
 
-Discipline (same as port/ds41guard + port/ds41clip):
+Discipline:
   - exact-anchor match (apply refuses on anything but exactly-once),
   - compile-before-write + post-write py_compile,
   - atomic per-file write, byte-exact revert, pristine-reconstruction md5
-    pins on --verify. Baselines are the PRISTINE files (identical pins to
-    the guard kit: compute_fairness e0b7b5a1b41090bdb790acd42fb4ce32,
-    scheduler 60916fc9a24f20953b31d7d548a72632) — this kit and the guard
-    kit apply from the same pristine base but never both at once.
+    pins on --verify. Baselines are the PRISTINE files (compute_fairness
+    e0b7b5a1b41090bdb790acd42fb4ce32, scheduler
+    60916fc9a24f20953b31d7d548a72632); revert and --verify reconstruct them
+    byte-exact.
 
 Usage:
   install.py --apply   [--vllm-root DIR]

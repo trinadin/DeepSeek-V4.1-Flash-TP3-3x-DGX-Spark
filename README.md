@@ -12,44 +12,41 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.24.0.** It moves the base checkpoint to
-DeepSeek-V4.1-Flash-1214 and enables the `patches/ds41escape/` literal-tokenization
-fix; every tuned serving constant is unchanged from v1.23.1, and the only config
-values that change are the checkpoint path and the new `DS41_ESCAPE` switch. See the
-changelog, the kit's README and
-[Benchmarks](docs/BENCHMARKS.md#the-v1240-checkpoint-update).
+**This README describes v1.25.0.** It sets the shipped serving profile to the
+concurrent-serving posture: DSpark k=3 with `MAX_NUM_SEQS=12`, the nominal 1024
+long-prefill threshold, the mHC prefill tile installed by the bootstrap, and the
+front-door admission gate. The checkpoint remains DeepSeek-V4.1-Flash-1214 and the
+literal-tokenization escape stays enabled. The k=5/8 form and the
+boost-chunk-at-1024 form remain documented alternatives, not shipped profiles.
+See the
+[changelog](CHANGELOG.md) and [Benchmarks](docs/BENCHMARKS.md#the-v1250-profile-update).
 The recipe is one topology and one serving posture, not a family of configurations.
 
 **TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
 196B engram conditional-memory block) tensor-parallel across three DGX
 Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
 The shipped **serving profile** is tuned to stay up and stay interactive
-under load, not to maximize the pool: ~4.8 GiB KV at **1M context**
-(~5.1M-token pool), **DSpark k=5** speculative decode, the **paired
-2048 deep-prefill layer** with a **2048 long-prefill threshold**, **two
-parallel prefill slots** and the **large-prefill boost** (v1.23.0), the
-**root-fix scheduler kit**, the **MTP hidden-buffer skip**, the
-**literal-tokenization escape**, the **tokenizer piece cache**, and FP8 attention internals — **~105 tok/s single-stream counting-class (prose ~35–44)**,
-**~420 tok/s at 8 streams, ~470 at 16**, **~85 s for a cold ~350K
-prefill**, and **about 2 s of first token for a chat arriving beside it with the boost
-off (~15–20 s at the shipped boost, which holds prefill three steps in four)**. A cold
-boot loads weights in **~32 s**. **v1.20.0** is an experiment documented below, not
-the shipped posture: moving the chat front end to a worker bought about 2.8 GiB of
-head headroom but cost the 400K prompt **3.7x** (514.9 s against 138.1 s) and
-token-level streaming (one final chunk); it was reverted, and the stock chat on the
-head is the shipped posture. The carded **decode-throughput** rows are
-measured on the reference configuration — the shipped profile **with the
-optional one-shot transport armed** — not on a stock PYNCCL boot; [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)
-gives those deltas. Memory, deep-prefill and arrival rows are not
-transport-sensitive (sparknet leaves prefill-sized collectives on NCCL). (FIXLOG
-27 for the memory pairing: cap `MAX_NUM_BATCHED_TOKENS`, not the chunk, and
-the concurrent cold-prefill transient halves while the solo speed stays.)
+under load: ~4.8 GiB KV at **1M context** (~5.1M-token pool), **DSpark k=3
+with `MAX_NUM_SEQS=12`**, the **2048 deep-prefill step pair** with **two
+parallel prefill slots** and the **large-prefill boost**, the **root-fix
+scheduler kit**, the **mHC prefill tile**, the **front-door admission gate**,
+the **MTP hidden-buffer skip**, the **literal-tokenization escape**, the
+**tokenizer piece cache**, the **idle trim**, and FP8 attention internals.
+A cold boot loads weights in **~32 s**. The depth/sequence pair trades
+single-stream counting-style speed for concurrent-stream capacity; the depth
+dial and its alternatives are in
+[Architecture](docs/ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial).
+**v1.20.0** is a worker-front-end experiment documented below; it is not the
+shipped posture.
 
-**Reading the performance rows.** The carded numbers on this page and in
-[Benchmarks](docs/BENCHMARKS.md) were measured on the 1017 checkpoint. The
-v1.24.0 release changes the checkpoint and the tokenizer behavior while
-carrying the tuned serving constants; it does not present a new speed card. The
-1017 rows remain the last full card.
+**Reading the performance rows.** The last full card was measured on the **1017
+checkpoint** under the previous **k=5/8, threshold-2048** profile; the cards
+state the transport posture of their decode rows. v1.25.0 changes the default
+depth, sequence cap and threshold, installs the mHC tile, and adds the
+admission gate; it does not present a new full card. The historical rows are
+labelled in [Benchmarks](docs/BENCHMARKS.md); the relative depth and threshold
+trade-offs remain in [Architecture](docs/ARCHITECTURE.md). A stock boot runs
+PYNCCL; the one-shot transport remains an optional layer.
 
 ## The v1.20.0 front-end experiment (reverted)
 
@@ -99,12 +96,11 @@ is not shipped here because it needs its own receipt. The 1M context works and t
 short-prompt path is unchanged. Read this before choosing the topology for a
 long-prompt-heavy workload.
 
-**What v1.20.0 does not change.** The shipped speculative depth, sequence cap,
-long-prefill threshold and transport remain those of v1.19.0 (k=5, 8 sequences,
-threshold 2048, stock PYNCCL default with the one-shot transport as the documented
-opt-in). A deployment that runs the k=3 / 12-sequence / threshold-1024 posture and
-the armed transport is a documented alternate; this recipe's carded rows stay on the
-shipped posture.
+**What v1.20.0 does not change.** The worker-front-end experiment was not a
+serving-profile change. That release kept the then-shipped posture (k=5, 8
+sequences, threshold 2048, stock PYNCCL with the one-shot transport as the
+opt-in). The v1.25.0 defaults are those in `config/cluster.env`; the k=5/8 form
+and the armed transport remain documented manual alternatives.
 
 **What this recipe is — and is not.** It is a single-lane, single-model
 serving recipe (one or more aliases) for three GB10 Sparks on one cable per RoCE pair. It is not
@@ -206,8 +202,10 @@ anything: `launch/start-tp3-fork.sh` (what boots a box) and
 `launch/tp3-kit/engine-identity.json` (what the boot is allowed to
 execute). The patch kits under `patches/` are the rest of the contract:
 `ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache`,
-`ds41escape`, `ds41trim` and `engram-host-hash` are installed by the bootstrap; `ds41mhc-tile` is an
-optional, manual kit (not wired at the shipped 2048 step).
+`ds41escape`, `ds41trim`, `ds41admit`, `ds41mhc-tile` and `engram-host-hash`
+are installed by the bootstrap. The mHC tile and the front-door admission gate
+are on by default (`DS41_MHC_TILE=1`, `DS41_ADMIT=1`) and each has a boot-time
+golden and shape check; `DS41_MHC_TILE=0` or `DS41_ADMIT=0` disables it.
 
 **First request** (the full acceptance suite is `docs/VALIDATION.md`):
 
@@ -282,8 +280,10 @@ needs Docker and the container log on the head, with no staged path.
 | DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 80 MiB/rank allocation at the shipped 2048 step; default on (`DS41_MTPBUF2=1`) |
 | Tokenizer piece cache | `patches/ds41tokencache/` — no whole-prompt re-encode on every turn; roughly an eighth of a GiB of front-end growth over three long sessions, against roughly half a GiB stock (the posture measured is in the kit's README); default on (`DS41_TOKENCACHE=1`) |
 | Literal-tokenization escape | `patches/ds41escape/` — added-token spellings written by the client stay text; the eight grounding tokens stay control only in assistant content, reasoning and tool-call arguments; tool-result-only user turns follow the 1214 rule; default on (`DS41_ESCAPE=1`) |
-| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `ds41escape` (literal tokenization), `ds41trim` (idle trim), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
-| Optional, not wired | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); `ds41mhc-tile` (manual; the shipped 2048 step uses the fallback tile unless this kit is installed; the 4096 fill-first step selects the vendor tile) |
+| mHC prefill tile | `patches/ds41mhc-tile/` — promote the vendor's 4096-token tile geometry to every >=2048-token plan; installed after the boot gate; default on (`DS41_MHC_TILE=1`) |
+| Front-door admission | `patches/ds41admit/` — an ASGI middleware on the generation endpoints: while `MemAvailable` at the API server is below 1,200 MiB, a new request is held in short async waits, up to 180 s, and never refused; `/health` and `/metrics` always pass; default on (`DS41_ADMIT=1`) |
+| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `ds41escape` (literal tokenization), `ds41trim` (idle trim), `ds41admit` (front-door admission), `ds41mhc-tile` (mHC tile), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
+| Optional layer | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); decode-throughput reference rows state when they used it armed |
 
 ## Deep dives
 

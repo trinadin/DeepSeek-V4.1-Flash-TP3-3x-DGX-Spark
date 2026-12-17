@@ -75,7 +75,11 @@ render `content` and treat `reasoning_content` as optional.
 - HTTP 500 for an engine-side failure; check `logs head`.
 - The context window is `CTX=1048576`; a request whose prompt plus
   `max_tokens` exceeds it is rejected rather than silently truncated.
-- `MAX_NUM_SEQS=8` is a live-sequence cap; excess requests wait, they are
+- `MAX_NUM_SEQS=12` is a live-sequence cap; excess requests wait, they are
   not rejected.
+- A new generation request can also be held at the API server's front door
+  for up to 180 s while `MemAvailable` is below 1200 MiB (the shipped
+  admission gate); it is a delay, not a rejection. `/health` and `/metrics`
+  still answer during a hold.
 - `/health` is liveness; a 200 does not prove generation. `/metrics` carries
   the scheduler counters.

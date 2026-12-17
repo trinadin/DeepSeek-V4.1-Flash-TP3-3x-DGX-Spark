@@ -46,6 +46,11 @@ engine-identity gate because the patched files no longer match the stock
 pins. `start --wait` blocks until `/health` returns 200 or the container
 exits, then exits non-zero on failure.
 
+`health --deep` and `warm` send generation requests, so they can wait behind
+the front-door admission gate for up to its 180 s maximum hold before
+generating; the wrapper allows 300 s per probe. A long wait there is the
+gate delaying entry, not a hung listener (`/health` is never held).
+
 ## Security
 
 - The engine listens on **`:8600` with no API key or TLS**, under
@@ -70,10 +75,14 @@ new value; there is no in-place hot switch.
 |---|---|---|
 | `DS41_W3` | `1` | `0` = stock MoE kernel files; the coded expert-scales kit is off. Costs the documented ~2.5 GiB/rank of weights-side memory. |
 | `DS41_ROOTFIX` | `1` | `0` = stock scheduler; the stale-prefill settle is off. |
-| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 input: the most prefill tokens one step may take. It is deliberately left at 4096 while the step budget is 2048, so the budget binds and the clip never does; raise it with the budget if the fill-first step pair is used. With a 1024 long-prefill threshold, set the clip to 1024 too — otherwise R8 widens the effective threshold up to the step budget. |
+| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 threshold input. It is deliberately left at 4096 while the step budget is 2048, so the effective step is bounded by the budget; R8 also sets the priority<=0 running-pass clip to this value. The literal threshold is 1024 and binds explicitly batch-prioritized requests. To make the literal 1024 bind for ordinary traffic, set this clip to 1024 and re-measure. Raise it with the budget if the fill-first step pair is used. |
 | `DS41_MTPBUF2` | `1` | `0` = stock MTP hidden-buffer allocation and runner. |
 | `DS41_TOKENCACHE` | `1` | `0` = the stock whole-prompt encode; nothing is installed. Deleting the flag file (`/tmp/ds41-tokencache.enabled` in the container) disarms the running process without a restart. |
 | `DS41_ESCAPE` | `1` | `0` = the stock whole-prompt tokenize; the literal-tokenization block is not installed. With the piece cache on, the kit is installed after it; see `patches/ds41escape/README.md`. |
+| `DS41_MHC_TILE` | `1` | `0` = stock fallback mHC prefill tile. `1` installs the kit after the boot gate, then runs its patched-state golden test and shape check. |
+| `B12X_MHC_PREFILL_FINALIZE_THREADS` / `B12X_MHC_PDL` | `256` / `0` | Image-level mHC knobs forwarded at the image defaults; independent of the tile switch. |
+| `DS41_ADMIT` | `1` | `0` = stock API app; the bootstrap's shape check proves the middleware absent. `DS41_ADMIT_FLOOR_MIB=1200`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`: it holds new generation requests while the API server's `MemAvailable` is below the floor, never refuses, leaves `/health` and `/metrics` untouched, and fails open on an unreadable `/proc/meminfo`. |
+| `DS41_TRIM` | `1` | `0` = idle trim not installed. `DS41_TRIM_FORCE_S=120`, `DS41_TRIM_FORCE_MAX_RUNNING=2`, `DS41_TRIM_POLL_S=10` and `DS41_TRIM_IDLE_POLLS=3` are forwarded; set `DS41_TRIM_FORCE_S=0` for idle-only trim. |
 | `DS41_PIN` | `1` | `0` = stock block recycling; the session-prefix pin is off. |
 | `DS41_ENGRAM_HOST_HASH` | `1` | `0` = stock GPU hash + D2H + event-sync path. |
 | `DS41_ENGRAM_HOST_HASH_STRICT` | `1` | `0` = self-check mismatch falls back to native; `1` fails the boot loudly. |
@@ -84,9 +93,9 @@ new value; there is no in-place hot switch.
 | `VLLM_ENABLE_ROCE_ALLREDUCE` + `SPARKNET_ROCE_TOPOLOGY` | unset | set both to arm the optional one-shot transport; one without the other is refused. The fenced NCCL `.so` is optional at boot and warns when absent. |
 
 `DS41_PIN`, `DS41_ROOTFIX`, `DS41_W3`, `DS41_TOKENCACHE`, `DS41_ESCAPE`,
-`DS41_ENGRAM_HOST_HASH`, `DS41_MTPBUF2` and `DS41_TRIM` are read by the
-bootstrap; the
-remaining switches are read by the engine.
+`DS41_ENGRAM_HOST_HASH`, `DS41_MTPBUF2`, `DS41_TRIM`, `DS41_ADMIT` and
+`DS41_MHC_TILE` are read by the bootstrap; the remaining switches are read
+by the serving process.
 
 The KV reservation (`KV_CACHE_MEMORY_BYTES`) and the step budget
 (`MAX_NUM_BATCHED_TOKENS` / `PREFILL_TOKENS_PER_STEP`) are a pair: change
@@ -106,7 +115,13 @@ reading.
 - `docker logs ds41-flash-tp3` carries the engine log. The bootstrap prints
   one line per kit it armed; `[ds41-w3] self-check PASS` is the coded-scale
   plane's log line, `[ds41-fork] root fix installed` is the scheduler kit,
-  and the engram kit prints its plain/spec self-check lines on first use.
+  `[ds41-fork] front-door admission patched ...` and `[ds41admit] armed via
+  ( ... pid 1)` show the gate in the serving process, and the engram kit
+  prints its plain/spec self-check lines on first use. A hold that lasts at
+  least one second logs `[ds41admit] held a request ...`; the line is
+  throttled globally to at most one every five seconds. Held requests do
+  not appear in the engine's waiting count because they have not entered
+  the engine.
 - NCCL's own log is `logs/nccl/nccl-rank{0,1,2}.log` on the host (`/var/log/nccl`
   in the container), so it survives a stop.
 - Slow SSH or a slow shell on a serving box is host memory pressure, not a
@@ -118,21 +133,26 @@ reading.
 ## Capacity and limits
 
 - The pool is sized for a large KV reservation at 1M context, not for the
-  largest possible token count. `MAX_NUM_SEQS` caps live sequences; the
+  largest possible token count. `MAX_NUM_SEQS` caps live sequences (12
+  shipped); the
   pool depth is not a promise of that many simultaneous streams at full
   context.
 - The 4096-token step budget is a **ceiling** on this scheduler (2048 ships; 4096 is the
   fill-first alternative). A step of
   8192 makes a waiting chat wait the whole prefill; a step of 16384
   OOM-killed workers during compilation.
-- Deep prefills at the shipped 2048 step pair are **~85 s** (cold ~350K).
-  Arrivals beside them are **~2 s with the boost off and ~15–20 s at the
-  shipped boost**, which holds prefill three steps in four while a >=32K
-  fill is in flight — that is what buys a 400K cold start in about two
-  minutes, and the streaming chat pays about 2 s per token meanwhile. The
-  1024 threshold alternate is ~110 s / ~0.96 s; the unclipped 0 point is
-  ~76 s but arrivals wait the whole fill.
+- On the last full card's 2048 step pair, deep prefills were **~85 s** (cold
+  ~350K). Arrivals beside them were **~2 s with the boost off and ~15–20 s
+  at the shipped boost**, which holds prefill three steps in four while a
+  >=32K fill is in flight; the streaming chat paid about 2 s per token
+  meanwhile. Those rows predate v1.25.0 and are not re-cast for its changed
+  depth and gate. The literal threshold is now 1024 with R8 governing the
+  default-priority clip; the unclipped 0 point was ~76 s but arrivals wait
+  the whole fill.
   A resumed 1M-context session pays its own prompt prefill before it decodes.
+- A new generation request can be held at the API server's front door for
+  up to 180 s while `MemAvailable` is below 1200 MiB. It is a bounded delay,
+  not a refusal; `/health` still answers. See [Known issues](KNOWN-ISSUES.md).
 - Vision adds host image-cache memory; the shipped cap is 0.5 GiB per
   process. A very large image is processed without caching, never refused.
 - The full checkpoint is ~510 GB per box; the b12x compile cache and the

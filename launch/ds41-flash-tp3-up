@@ -142,8 +142,8 @@ do_preflight() {
         echo '  WARN: a container named '\$name' is already running; start will remove it'
       fi
 
-      # 4. memory headroom (advisory; the load decides). MemAvailable reads ~0
-      # on this unified-memory kernel (see the RAM-PROBE row in docs/FIXLOG.md),
+      # 4. memory headroom (advisory; the load decides). MemAvailable can read
+      # 0 on this unified-memory kernel (see the RAM-PROBE row in docs/FIXLOG.md),
       # so measure reclaimable headroom the same way the launcher does: free +
       # reclaimable slab + (active + inactive page cache - unevictable), all
       # from /proc/meminfo in kB.
@@ -360,18 +360,18 @@ do_warm() {
   say "warm: one plain and one spec-shaped request, then kit markers"
   on "$SPARK_HEAD" "
     CONTAINER_NAME='$CONTAINER_NAME'
-    rootfix_on='$DS41_ROOTFIX'; w3_on='$DS41_W3'; pin_on='$DS41_PIN'; mtp_on='$DS41_MTPBUF2'; engram_on='$DS41_ENGRAM_HOST_HASH'; tokencache_on='${DS41_TOKENCACHE:-1}'; escape_on='${DS41_ESCAPE:-1}'; trim_on='${DS41_TRIM:-1}'
+    rootfix_on='$DS41_ROOTFIX'; w3_on='$DS41_W3'; pin_on='$DS41_PIN'; mtp_on='$DS41_MTPBUF2'; engram_on='$DS41_ENGRAM_HOST_HASH'; tokencache_on='${DS41_TOKENCACHE:-1}'; escape_on='${DS41_ESCAPE:-1}'; trim_on='${DS41_TRIM:-1}'; admit_on='${DS41_ADMIT:-1}'; mhc_on='${DS41_MHC_TILE:-1}'
     for body in \
       '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word ready.\"}],\"max_tokens\":8,\"temperature\":0}' \
       '{\"model\":\"$SERVED_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Count from 1 to 20.\"}],\"max_tokens\":64,\"temperature\":0}'; do
-      out=\$(curl -sS --max-time 120 -X POST http://localhost:$PORT/v1/chat/completions \
+      out=\$(curl -sS --max-time 300 -X POST http://localhost:$PORT/v1/chat/completions \
         -H 'Content-Type: application/json' -d \"\$body\") || exit 1
       printf '%s' \"\$out\" | grep -q '\"choices\"' || { echo 'warm: no choices'; exit 1; }
       printf 'warm: %s\n' \"\$(printf '%s' \"\$out\" | tr -d '\n' | cut -c1-120)\"
     done
     echo 'warm: requests OK'
     logs=\$(docker logs $CONTAINER_NAME 2>&1 || true)
-    for marker in '\[ds41-w3\] runtime installed' '\[ds41-w3\] self-check PASS' '\[ds41-fork\] session-prefix pin installed' '\[ds41-fork\] DSpark MTP buffer skipped' '\[ds41-fork\] root fix installed' '\[ds41-fork\] tokenization piece cache installed' '\[ds41-fork\] V4.1 literal tokenization installed' '\[ds41-fork\] idle trim installed' 'DS41 host engram hash self-check PASSED'; do
+    for marker in '\[ds41-w3\] runtime installed' '\[ds41-w3\] self-check PASS' '\[ds41-fork\] session-prefix pin installed' '\[ds41-fork\] DSpark MTP buffer skipped' '\[ds41-fork\] root fix installed' '\[ds41-fork\] tokenization piece cache installed' '\[ds41-fork\] V4.1 literal tokenization installed' '\[ds41-fork\] idle trim installed' '\[ds41-fork\] front-door admission patched' '\[ds41admit\] armed via .*pid 1\)' '\[ds41-fork\] mHC prefill geometry installed' 'DS41 host engram hash self-check PASSED'; do
       case \"\$marker\" in
         *ds41-w3*) [ \"\$w3_on\" = 1 ] || continue ;;
         *session-prefix*) [ \"\$pin_on\" = 1 ] || continue ;;
@@ -381,8 +381,11 @@ do_warm() {
         *tokenization*) [ \"\$tokencache_on\" = 1 ] || continue ;;
         *idle\ trim*) [ \"\$trim_on\" = 1 ] || continue ;;
         *engram*) [ \"\$engram_on\" = 1 ] || continue ;;
+        *admission*) [ \"\$admit_on\" = 1 ] || continue ;;
+        *ds41admit*) [ \"\$admit_on\" = 1 ] || continue ;;
+        *mHC*) [ \"\$mhc_on\" = 1 ] || continue ;;
       esac
-      printf '%s\n' \"\$logs\" | grep -q \"\$marker\" || { echo \"warm: MISSING \$marker\"; exit 1; }
+      printf '%s\n' \"\$logs\" | grep -qE \"\$marker\" || { echo \"warm: MISSING \$marker\"; exit 1; }
     done
     echo 'warm: READY'
   " || return 1
@@ -408,14 +411,17 @@ do_doctor() {
     echo '  FAIL: PREFILL_TOKENS_PER_STEP and MAX_NUM_BATCHED_TOKENS are a pair'; fail=1
   fi
   if printf '%s' "${EXTRA_SERVE_ARGS:-}" | grep -qE -- '--long-prefill-token-threshold[ =]1024([^0-9]|$)'; then
-    [ "${VLLM_DS41_BOOST_CHUNK_TOKENS:-2048}" = "1024" ] || {
-      echo '  WARN: threshold 1024 with root-fix chunk != 1024 (R8 would widen the clip)'; }
+    _threshold=1024
   elif printf '%s' "${EXTRA_SERVE_ARGS:-}" | grep -qE -- '--long-prefill-token-threshold[ =]2048([^0-9]|$)'; then
-    :
+    _threshold=2048
   else
     echo '  WARN: the long-prefill threshold is neither 1024 nor 2048'
+    _threshold=""
   fi
-  for k in ds41-rootfix ds41-pin ds41-w3 ds41mtpbuf2 ds41tokencache ds41escape ds41trim engram-host-hash ds41mhc-tile; do
+  if [ -n "$_threshold" ] && [ "${VLLM_DS41_BOOST_CHUNK_TOKENS:-4096}" != "$_threshold" ]; then
+    echo "  NOTE: the root-fix kit's R8 clause sets the running-pass clip for priority<=0 requests to the boost chunk (${VLLM_DS41_BOOST_CHUNK_TOKENS:-4096}), as bounded by the step budget; the literal threshold ${_threshold} binds explicitly prioritized requests"
+  fi
+  for k in ds41-rootfix ds41-pin ds41-w3 ds41mtpbuf2 ds41tokencache ds41escape ds41trim ds41admit ds41mhc-tile engram-host-hash; do
     [ -d "$SCRIPT_DIR/../patches/$k" ] || { echo "  FAIL: patches/$k is missing"; fail=1; }
   done
   [ -f "$SCRIPT_DIR/../tools/kit-md5.py" ] || { echo '  FAIL: tools/kit-md5.py is missing'; fail=1; }

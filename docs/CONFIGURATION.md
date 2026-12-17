@@ -8,8 +8,8 @@ The exhaustive launch environment, the values a reader is most likely to touch, 
 shipped values a reader is most likely to touch; every other value in the
 file is either plumbing or a documented fallback. The bootstrap installs
 the runtime kits (pin, W3, root fix, MTPBUF2, the tokenizer piece cache,
-the literal-tokenization escape, engram, and the idle trim) and the
-capacity overlay; it does not install the optional mHC tile.
+the literal-tokenization escape, engram, the idle trim, the front-door
+admission gate, and the mHC prefill tile) and the capacity overlay.
 
 ```sh
 # Cluster (EDIT THESE)
@@ -29,7 +29,7 @@ KV_CACHE_MEMORY_BYTES=4.8g         # the serving profile's ~4.8 GiB pin
 GMU=0.85
 CTX=1048576
 MODEL_DIR="/home/YOURUSER/models/deepseek-v4.1-flash-1214-1589ebaa"
-SPEC_CFG='{"method":"dspark","num_speculative_tokens":5,"draft_tensor_parallel_size":3,"draft_sample_method":"greedy","rejection_sample_method":"block"}'
+SPEC_CFG='{"method":"dspark","num_speculative_tokens":3,"draft_tensor_parallel_size":3,"draft_sample_method":"greedy","rejection_sample_method":"block"}'
 PAR_PREFILLS=2                     # two prefill slots: a chat arriving beside a deep
                                    # fill prefills alongside it (v1.22.0, FIXLOG 51)
 PREFILL_COMPUTE_SHARE=0.1          # decode-under-prefill share (FIXLOG 16):
@@ -38,14 +38,15 @@ PREFILL_TOKENS_PER_STEP=2048       # the shipped deep-prefill layer (paired with
                                    # the budget below): how LONG each one is
 VLLM_DS41_TTFT_BOOST=1             # large-prefill boost: a cold deep start owns
 VLLM_DS41_TTFT_BOOST_MAX_S=1800    # three steps in four for up to half an hour
-EXTRA_SERVE_ARGS='--long-prefill-token-threshold 2048 --mm-processor-cache-gb 0.5'
-                                   # the arrival clip; the 1024 alternative is
-                                   # documented in the prefill section. Host
-                                   # image cache bounded at 0.5 GiB/process
+EXTRA_SERVE_ARGS='--long-prefill-token-threshold 1024 --mm-processor-cache-gb 0.5'
+                                   # the literal threshold; root-fix R8 widens
+                                   # the priority<=0 running-pass clip to the
+                                   # boost chunk, bounded by the 2048 step.
+                                   # Host image cache bounded at 0.5 GiB/process
                                    # (FIXLOG 34)
 B12X_AUTOTUNE=0                    # heuristic cubin plans; see the decode-stack section
 
-MAX_NUM_SEQS=8                     # 16 extends the serving aggregate ladder
+MAX_NUM_SEQS=12                    # shipped with DSpark k=3
 MAX_NUM_BATCHED_TOKENS=2048        # the step budget — the MEMORY lever and the
                                    # granule of a deep fill (this section's pairing
                                    # note + FIXLOG 27); do NOT raise — 16384
@@ -63,18 +64,31 @@ DS41_TRIM=1                        # idle trim: the API server hands back the
 DS41_TRIM_FORCE_S=120              # 0 = trim only after a quiet spell; >0 also
                                    # trims at most this often beside traffic
 DS41_TRIM_FORCE_MAX_RUNNING=2      # ... while at most this many requests run
+DS41_TRIM_POLL_S=10                # idle/forced poll interval
+DS41_TRIM_IDLE_POLLS=3             # 3 × 10 s quiet before an idle trim
+DS41_ADMIT=1                       # front-door admission gate (patches/ds41admit/);
+                                   # 0 = stock app, shape-checked absent at boot
+DS41_ADMIT_FLOOR_MIB=1200          # MemAvailable low-water reading
+DS41_ADMIT_MAX_WAIT_S=180          # bounded wait; a held request is never refused
+DS41_ADMIT_POLL_MS=250             # async poll interval
 DS41_W3=1                          # coded expert scales + loader hook
                                    # (patches/ds41-w3/); 0 = stock kernels
 DS41_PIN=1                         # session-prefix pin (patches/ds41-pin/);
                                    # 0 = stock recycling
 DS41_ROOTFIX=1                     # settle stale prefill reservations
                                    # (patches/ds41-rootfix/); 0 = stock scheduler
+DS41_MHC_TILE=1                    # mHC prefill projection tile
+                                   # (patches/ds41mhc-tile/), installed after
+                                   # the boot gate; 0 = stock tile
+B12X_MHC_PREFILL_FINALIZE_THREADS=256  # live mHC knob (image default)
+B12X_MHC_PDL=0                     # live mHC knob (image default)
 VLLM_DS41_BOOST_CHUNK_TOKENS=4096  # root-fix R8 input: the most tokens of a
                                    # deep fill one step may take. Kept at 4096 while
                                    # the 2048 step budget binds (v1.23.0). The clip
                                    # and the step budget were both 4096 in v1.22.0
                                    # (FIXLOG 51); the step budget returned to 2048
-                                   # in v1.23.0.
+                                   # in v1.23.0. R8 also raises the priority<=0
+                                   # running-pass clip to this value.
 DS41_ENGRAM_HOST_HASH=1            # host-side engram hash; the launcher
                                    # installs patches/engram-host-hash/ after
                                    # the boot gate; 0 = stock GPU hash path
@@ -114,13 +128,59 @@ the requested value from the container's environment, the logged LCM, and
 the metric label.
 
 **Concurrency figures are pool depth**, not simultaneous streams:
-`MAX_NUM_SEQS` caps live sequences; the ~4.9× figure describes how
-many full-length requests fit the pool.
+`MAX_NUM_SEQS` caps live sequences (12 shipped); the ~4.9× figure
+describes how many full-length requests fit the pool.
 
 Three settings that matter as much are not in this file, because they
 belong to the nodes rather than to the launch: the memory reserve
 (`vm.min_free_kbytes`, at 256 MiB when the valve's floor was measured), the
 valve that keeps the margin above it, and `vm.swappiness` — see [The host memory floor](ARCHITECTURE.md#the-host-memory-floor-vmmin_free_kbytes).
+
+## The v1.25.0 profile update
+
+v1.25.0 changes the shipped serving profile and adds the admission and mHC
+bootstrap kits. The checkpoint remains the 1214 snapshot and the
+literal-tokenization kit remains enabled.
+
+| constant | v1.24.0 | v1.25.0 | status |
+|---|---|---|---|
+| `SPEC_CFG` / `SPEC_CFG_DEFAULT` | DSpark k=5, TP 3, greedy/block | DSpark k=3, TP 3, greedy/block | **changed** |
+| `MAX_NUM_SEQS` | `8` | `12` | **changed** |
+| `EXTRA_SERVE_ARGS` | `--long-prefill-token-threshold 2048 --mm-processor-cache-gb 0.5` | `--long-prefill-token-threshold 1024 --mm-processor-cache-gb 0.5` | **changed** |
+| `DS41_MHC_TILE` | absent; kit not wired | `1` | **new bootstrap kit** |
+| `B12X_MHC_PREFILL_FINALIZE_THREADS` / `B12X_MHC_PDL` | not forwarded | `256` / `0` | **newly forwarded** |
+| `DS41_ADMIT` | absent | `1` | **new bootstrap kit** |
+| `DS41_ADMIT_FLOOR_MIB` / `_MAX_WAIT_S` / `_POLL_MS` | absent | `1200` / `180` / `250` | **new** |
+| `DS41_TRIM` and the force-trim knobs | declared in config but not forwarded into the container | forwarded; `DS41_TRIM_POLL_S=10` and `DS41_TRIM_IDLE_POLLS=3` added | **fixed** |
+
+The 1024 threshold is a literal profile change, not a new speed claim. The
+root-fix kit's R8 clause raises the running-pass clip for requests at
+priority<=0 — including the default untagged request — to
+`VLLM_DS41_BOOST_CHUNK_TOKENS` (4096). The 2048 step budget then bounds the
+clip, so the literal 1024 binds explicitly batch-prioritized requests
+(`X-Vllm-Priority >= 1`). The k=3/12 depth and sequence pair is the
+throughput-shaping change; the measured depth trade-off remains in
+[Architecture](ARCHITECTURE.md).
+
+The mHC tile is installed by the bootstrap after the image-identity gate and
+its golden and shape checks must pass before the engine starts. The
+front-door admission gate holds a new generation request while the API
+server's `MemAvailable` is below 1200 MiB, up to 180 s, and then admits it;
+it never refuses and `/health` and `/metrics` are never held. See
+[Known issues](KNOWN-ISSUES.md) for the difference between that low-water
+signal and the recipe's true-headroom measure. The previous release declared
+the trim knobs without forwarding them; v1.25.0 forwards them, so the idle
+trim and the forced trim behave as documented.
+
+The engine-identity manifest's `spec_decode` expectation moves to
+`num_spec_tokens=3` so the post-boot backend gate (VALIDATION 8) matches the
+shipped depth.
+
+**Performance card.** The last full card was measured on the 1017 checkpoint
+under the previous profile; the cards state the transport posture of their
+decode rows. v1.25.0 changes the profile and installs the new kits without
+running a new full card; the benchmark rows are labelled
+[historical](BENCHMARKS.md#the-v1250-profile-update).
 
 ## The v1.24.0 checkpoint update
 
@@ -189,8 +249,9 @@ site-specific deployment variables listed below are also unchanged.
 The deployment variables (`IMAGE`, `IMAGE_DIGEST`, `IMAGE_CONTENT_SHA256`,
 `SPARK_HEAD`/`SPARK_A`/`SPARK_B`, their three LAN addresses,
 `CONTAINER_NAME`, `PORT`, `TP`, `NCCL_IB_HCA`, `NCCL_SOCKET_IFNAME`,
-`SECURITY_OPTS`) are also unchanged. The optional `patches/ds41mhc-tile/` kit
-remains manual and not wired.
+`SECURITY_OPTS`) are also unchanged in v1.24.0. At that release the optional
+`patches/ds41mhc-tile/` kit was not wired; v1.25.0 wires it and sets
+`DS41_MHC_TILE=1`.
 
 The 1214 checkpoint adds no new serving constant. Its `tokenizer.json` and
 `tokenizer_config.json` are byte-identical to 1017's; its chat template
@@ -214,6 +275,20 @@ change does not claim them as 1214 results.
   stock and piece-cache bases of the same file. On a changed file the
   installer refuses and the boot stops at the kit. `DS41_TOKENCACHE=0` and
   `DS41_ESCAPE=0` boot the stock tokenizer until the pins are re-derived.
+- **A rebase that touches the API server's `build_app`** — `ds41admit`
+  wraps `build_app` and shape-checks the app the current build produces.
+  It does not pin the stock `app.py` bytes, and the engine-identity
+  manifest does not pin that file, so a compatible changed `build_app` can
+  still pass the shape check. Re-derive and re-audit the wrapper by hand
+  after such a rebase; until then set `DS41_ADMIT=0` to run the stock app.
+- **A rebase that touches the mHC tuning table** — `ds41mhc-tile` pins its
+  target file both ways, so the installer refuses on changed bytes and the
+  boot stops at the kit. Set `DS41_MHC_TILE=0` to run the stock tile until
+  it is re-derived.
+- **A change to the DSpark depth** — update the engine-identity manifest's
+  `resolved_backends.expect.spec_decode` with the new startup line. v1.25.0
+  pins `num_spec_tokens=3`; a k=5 boot will fail VALIDATION 8 until the
+  expectation is changed with it.
 - **A rebase that touches TP=3** — upstream vLLM rejects TP=3 for this
   model outright (64 heads do not divide by 3); the head padding this
   recipe depends on is fork-local.

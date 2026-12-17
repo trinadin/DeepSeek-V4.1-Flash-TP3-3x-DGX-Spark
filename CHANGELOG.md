@@ -1,5 +1,39 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.25.0 — the concurrent default, the mHC tile wired, and the
+  front-door admission gate)** — the shipped profile moves to the
+  concurrent-serving posture the recipe documented as its interactive alternate.
+  DSpark is **k=3** with `MAX_NUM_SEQS=12`; the k=5/8 form remains a manual
+  counting-oriented alternate, and the measured depth trade-off is in
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). The engine-identity
+  manifest's `spec_decode` expectation moves to `num_spec_tokens=3` so the
+  post-boot backend gate matches the shipped profile. The literal
+  `--long-prefill-token-threshold` moves to **1024**. This is a configuration
+  change, not a new speed card: the root-fix kit's R8 clause overrides the
+  running-pass clip for priority<=0 requests to `VLLM_DS41_BOOST_CHUNK_TOKENS`
+  (4096), which the 2048 step budget binds; the literal 1024 applies to
+  explicitly batch-prioritized requests. **New bootstrap kits:** the mHC
+  prefill tile (`patches/ds41mhc-tile/`, `DS41_MHC_TILE=1`) is now wired after
+  the boot gate with its golden and shape checks; the front-door admission
+  middleware (`patches/ds41admit/`, `DS41_ADMIT=1`, floor 1200 MiB, max wait
+  180 s, poll 250 ms) is included and enabled — it holds new generation requests
+  while `MemAvailable` at the API server is below the floor, uses async
+  sleeps, leaves `/health` and `/metrics` untouched, never refuses, and is
+  shape-checked by calling the server's `build_app`; the serving process
+  logs its own armed line. The wrapper's warm probe waits past the gate's
+  maximum hold so a held request is not mistaken for a hung server.
+  The three idle-trim settings the config already declared (`DS41_TRIM`,
+  `DS41_TRIM_FORCE_S`, `DS41_TRIM_FORCE_MAX_RUNNING`) are now forwarded
+  into the container, and `DS41_TRIM_POLL_S` and `DS41_TRIM_IDLE_POLLS` are
+  added, fixing a wiring gap; the two forwarded mHC knobs are set to the
+  image defaults.
+  **No new performance card:** the last full card was measured on the 1017
+  checkpoint under the previous k=5/8, threshold-2048 profile; the historical
+  cards state their transport posture. The benchmark docs now label those
+  rows as historical. The transport remains opt-in. Docs updated across
+  README, configuration, decisions, architecture, benchmarks, operations,
+  validation, known issues and FIXLOG 54.
+
 - **2026-12 (v1.24.0 — the DeepSeek-V4.1-Flash-1214 checkpoint and the literal-tokenization
   fix)** — the base checkpoint moves from `deepseek-ai/DeepSeek-V4.1-Flash-1017 @ 1bae0e10`
   to `deepseek-ai/DeepSeek-V4.1-Flash-1214 @ 1589ebaa`. The 1214 snapshot is 51 LFS files

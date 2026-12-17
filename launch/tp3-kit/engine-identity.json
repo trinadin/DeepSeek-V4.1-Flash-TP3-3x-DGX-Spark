@@ -71,7 +71,7 @@
       "dense_linear_kernel": "FlashInferCutlassMxfp8LinearKernel",
       "attention_backend": "b12x",
       "tp3_head_pad": "heads 64 -> 72, output groups 8 -> 9",
-      "spec_decode": "SpeculativeConfig(method='dspark', model='/model', num_spec_tokens=5)",
+      "spec_decode": "SpeculativeConfig(method='dspark', model='/model', num_spec_tokens=3)",
       "load_format": "b12x",
       "swiglu_limit": 10.0,
       "scheduler_block_size": 256,

@@ -283,3 +283,50 @@ request. The turn rule is installed on the encoding module by this kit at runtim
 a caller that imports that module without the serving tokenizer is outside the serving path.
 Client-only `content_blocks`/`wo_eos` keys are not stripped at the tokenizer boundary (the
 HTTP schema drops them). The reference encoder is MIT; its notice is in the kit directory.
+
+## 54. The concurrent default, the mHC tile and the front-door admission gate (v1.25.0)
+
+**Symptom.** The configuration and its documentation had drifted apart: the
+configuration used DSpark k=3 with 12 sequences, recorded a 1024
+long-prefill threshold, and installed the mHC prefill tile and front-door
+admission gate, while the documentation still described k=5, 8 sequences,
+threshold 2048 and a manual mHC kit. Two wiring gaps also contradicted the
+docs: the idle-trim switch and its force controls were declared in
+`config/cluster.env` but the launcher never forwarded them into the
+container, and the engine-identity manifest still pinned
+`num_spec_tokens=5`, so a k=3 boot would fail the post-boot backend gate.
+The old `MemAvailable` caveat in Known Issues read as a prohibition on any
+gate that uses that reading, while the admission gate now uses it only as a
+coarse trigger.
+
+**Cause.** A previous release had documented the concurrent tier as the
+interactive alternate and the counting-oriented tier as the shipped
+default. The alternate's parts were not all wired: the mHC kit already
+existed but was not launcher-wired, the recipe did not yet include the
+admission middleware, and the trim and identity-manifest values were not
+carried with the configuration.
+
+**Fix.** v1.25.0 makes the concurrent profile the shipped one: k=3 with
+`MAX_NUM_SEQS=12`, threshold 1024, `DS41_MHC_TILE=1`, `DS41_ADMIT=1`.
+The bootstrap installs and gates the mHC kit and the admission kit; the
+admission middleware is installed by wrapping `build_app`, is shape-checked
+by calling the server's build_app, and uses async sleeps so a hold
+cannot block the event loop. The trim knobs and the two forwarded mHC knobs are
+forwarded into the container, and the manifest's `spec_decode` expectation
+is pinned at `num_spec_tokens=3`. The README, configuration, architecture,
+operations, validation and known-issues pages now describe the shipped
+profile and label the last full card as historical; the 1024 threshold is
+documented as nominal for default-priority traffic because root-fix R8
+widens the running-pass clip and the 2048 step budget bounds it.
+
+**Evidence.** No new full speed card accompanies the release. The last full
+card was measured on the 1017 checkpoint under the previous profile and is
+linked from Benchmarks. This change aligns configuration, wiring and docs;
+the kits' golden and shape checks gate a fresh boot, and the manifest pin
+must match the new startup line for VALIDATION 8. The k=3/12 dial and its
+consequences are the measured dial recorded in Architecture.
+
+**Caveat.** `MemAvailable` remains a coarse low-water reading; the gate is
+bounded, never refuses, and is disabled by `DS41_ADMIT=0`. The k=5/8 form
+and the one-shot transport remain manual alternatives, not a second shipped
+profile. A full public card of the v1.25.0 defaults has not been run.

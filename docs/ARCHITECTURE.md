@@ -35,7 +35,9 @@ needs it. Two readings are easy to misread:
   each zone's `high` watermark from free pages and credits page cache only
   above the `low` watermark, so lowering the reserve raises the reading on
   its own. It misleads the other way too — see the note under
-  Hardware, where it reads zero while GiB are free.
+  Hardware, where it reads zero while GiB are free. The front-door admission
+  gate (below) uses this reading only as a coarse low-water trigger for
+  delaying a new request, never as a headroom measure.
 - The free memory sitting above the new fence rose by only a few tens of
   MiB on that same boot, because page cache took the rest.
 
@@ -295,6 +297,24 @@ you made one (`~/.config/systemd/user/mem-floor-valve.service.d/`) and
 privileges (it does need `perl`) — `bash tools/test-mem-floor-valve.sh` — and
 is safe to run on a serving node.
 
+### The front-door admission gate
+
+The valve works on the host margin after pages have been freed; the
+front-door gate acts earlier, on arrival. `patches/ds41admit/` installs an
+ASGI middleware into the API server's own app (by wrapping `build_app`), so
+it sees a new generation request before the API server allocates its
+tokenizer and prompt state. While `MemAvailable` is below 1200 MiB it holds
+the request in 250 ms async sleeps, for at most 180 s, then admits it. It
+never refuses, does not delay `/health` or `/metrics`, leaves the engine and
+the KV pool alone, and fails open if `/proc/meminfo` is unreadable. The
+shipped profile sets `DS41_ADMIT=1`; set it to 0 for the stock app, and the
+boot shape check then proves the middleware absent. The kit's golden test
+checks the decision cases and that `/health` still responds during a hold.
+The low-water reading is used only as a trigger. True headroom is the
+Normal-zone `(pages free - min) × 4 KiB` margin defined above; the boot
+probe uses its own reclaimable-memory formula. `MemAvailable` can read zero
+while memory is free (see [Known issues](KNOWN-ISSUES.md)).
+
 ### The front end's ratchet: the tokenizer piece cache
 
 The reserve and the valve manage the margin; neither stops a process from
@@ -318,8 +338,9 @@ hours of one serving boot, about 96–98 % of prompt tokens came from the
 cache.
 Those figures come from a deployment of the same image on an
 alternate-weights build (the splice route) under the concurrent-serving
-tier, with `--long-prefill-token-threshold` at its manual alternate of
-1024 (this recipe ships 2048).
+tier, with `--long-prefill-token-threshold` at 1024, which was then a manual alternate
+(the last card's profile used 2048; v1.25.0 records 1024 with the R8
+override).
 
 The kit fails closed to the stock encode on any doubt — build proofs, a
 decline list, a sampled shadow verification — and logs nothing per call.
@@ -396,34 +417,45 @@ the box has room to stay interactive. Pushing the reservation higher
 buys little usable capacity, because the fill-time memory trough is
 what binds on this stack, not pool occupancy (FIXLOG 20). Card your own
 margin with a fill test of your own before promising co-tenants anything.
-The shipped 2048 pair halves the 4096 transient. The current shipped
-cold-fill wall is ~85 s on a 350K fill (see Benchmarks); the older
-threshold sweep (2048/1024/0 at ~89/110/76 s) is FIXLOG 44.
+The shipped 2048 pair halves the 4096 transient. The last full card's
+cold-fill wall was ~85 s on a 350K fill (see Benchmarks); v1.25.0 does not
+re-card that wall for its changed default. The older threshold sweep
+(2048/1024/0 at ~89/110/76 s) is FIXLOG 44.
 Long-context retrieval was re-verified at full depth on this geometry
 (3/3 at the context limit).
+
+Since v1.25.0 the shipped profile also installs `patches/ds41mhc-tile/`.
+At the 2048 step the mHC prefill projection then uses the vendor tile
+geometry the engine otherwise selects only at 4096; numerics, dtype and the
+split-FP32 residual contract are unchanged. The bootstrap applies it after
+the image-identity gate; the kit's golden test and shape check gate the
+boot. `DS41_MHC_TILE=0` restores the stock fallback.
 
 ### One posture, documented alternates
 
 The recipe ships **one** posture; nothing here is a profile switch. If your
 traffic differs, change the one knob and restart:
 
-- **`--long-prefill-token-threshold 1024`** — the lower-threshold
-  alternate. The earlier serialized-prefill measurements were ~1 s arrivals
-  for ~110 s fills; the shipped profile has two slots and the boost, so
-  re-measure before adopting it. Also set `VLLM_DS41_BOOST_CHUNK_TOKENS=1024`;
-  otherwise the root fix's R8 clip widens the effective threshold up to the
-  step budget (see the config comments).
+- **`VLLM_DS41_BOOST_CHUNK_TOKENS=1024`** — makes the literal 1024
+  long-prefill threshold bind for default-priority traffic. The shipped
+  profile keeps the chunk at 4096, so the root fix's R8 clause widens the
+  running-pass clip and the 2048 step budget bounds it (see the config
+  comments). The earlier serialized-prefill measurements (~1 s arrivals for
+  ~110 s fills) were on a different stack; re-measure before adopting.
 - **`--long-prefill-token-threshold 0`** — the unclipped alternate. The
   earlier serialized-prefill measurement was the fastest deep fill (~76 s);
   an arrival beside a fill waits for it. Re-measure on the shipped profile.
-- **DSpark k=3 + `MAX_NUM_SEQS=12`** — ~10–15 % more aggregate at 4–8
-  streams, c12 ~500; counting-class single-stream ~25–30 % lower. Set the
-  two fields together in `SPEC_CFG`/`MAX_NUM_SEQS`; the root fix stays on.
-- **`VLLM_DS41_BOOST_CHUNK_TOKENS=4096`** is the shipped value; it is the
-  root fix's R8 input, not a second threshold. The 2048 step budget binds,
-  so the clip does not.
-- **Adaptive verification**, **mHC tile at a 2048 step**, and **sparknet**
-  remain documented optional arms, not shipped defaults.
+- **DSpark k=5 + `MAX_NUM_SEQS=8`** — the counting-oriented alternate: it
+  raises counting- or repetition-style single-stream speed and gives up
+  aggregate at 4–8 concurrent streams against the shipped k=3/12 pair. Set
+  the two fields together in `SPEC_CFG`/`MAX_NUM_SEQS`; the root fix stays
+  on. The depth dial above carries the measured trade.
+- **Adaptive verification** and **sparknet** remain documented optional
+  arms, not shipped defaults.
+
+The shipped R8 input is `VLLM_DS41_BOOST_CHUNK_TOKENS=4096`; it is the root
+fix's priority-chunk input, not a second threshold. The 2048 step budget
+binds, so the clip does not.
 
 Also budget-relevant: `MAX_NUM_BATCHED_TOKENS` is the knob whose
 **raising** has killed worker ranks outright — 16384 OOM-killed both
@@ -633,8 +665,8 @@ again instead of served from the cache.
 
 ## Speculative decode: the shipped default and the depth dial
 
-DSpark k=5 ships on the serving profile. The measured facts that shaped
-it:
+DSpark k=3 with `MAX_NUM_SEQS=12` ships on the serving profile. The measured
+facts that shaped the depth choice:
 
 - **The drafter is cheap and correct** (~3 GiB/rank, loads in seconds);
   it buys **~2× single-stream for a smaller pool** — the early
@@ -646,7 +678,8 @@ it:
   (`PAR_PREFILLS=1`, one prefill slot) was the earlier serving tier that
   kept decode batches pure (FIXLOG 19, 28); since v1.22.0 the shipped
   profile runs two prefill slots, with the 0.1 share and v1.23.0's
-  large-prefill boost. See Benchmarks for the current card.
+  large-prefill boost. See Benchmarks for the last full card and the
+  profile that produced it.
 - **The unused MTP hidden buffer is not allocated.** DSpark drafts from the
   target's auxiliary hidden states, so the target-side MTP hidden buffer —
   `max_num_batched_tokens × hc_mult × hidden_size`, **80 MiB/rank** at the
@@ -660,18 +693,20 @@ it:
   could leave the reservation in place, pin prefill's virtual runtime above
   decode's, and leave a later short request unable to win a turn. The
   `patches/ds41-rootfix/` kit drains the reservation in `reset()` and at the
-  `finish_requests` abort path, and logs when it actually settles one. It is
-  inert on healthy traffic; `DS41_ROOTFIX=0` is the stock scheduler.
+  `finish_requests` abort path, and logs when it actually settles one. Its
+  R8 priority-chunk clause also sets the running-pass clip (see above);
+  otherwise it is inert on healthy traffic. `DS41_ROOTFIX=0` is the stock
+  scheduler.
 - **The adaptive verifier is burst-only on this hardware**: its
   workspace is elastic and pins idle free memory near ~1.5 GB at every
   pool size tried. Kernel-side draft levers moved 8-stream only a few
   percent; per-batch depths + serialization compose but drop the
   deep-prefill trough under the floor, so the shipped profile is the
-  plain k=5 drafter with two parallel prefill slots. Re-read on a k=3,
-  twelve-sequence posture that also ran a scheduler kit the recipe now
-  ships (its R8 clause clips the deep-prefill chunk to 2,048 tokens a step),
-  as the one field `enable_adaptive_verification` in
-  `SPEC_CFG`, both ways in one run: about a tenth more aggregate at
+  plain k=3 drafter with two parallel prefill slots and 12 sequences. The
+  adaptive field was measured both ways in one run on that k=3/12 posture
+  with the root-fix kit in place (R8 sets the priority-chunk clip to 4096;
+  the 2048 step budget bounds it), as the one field
+  `enable_adaptive_verification` in `SPEC_CFG`: about a tenth more aggregate at
   eight streams, a touch lower at one and four (inside the run's own
   scatter); warm deep-prefill walls and the gaps between tokens during a
   fill unchanged; draft acceptance a few percent lower; quality gates
@@ -692,8 +727,8 @@ aggregate across concurrent streams; bands, not single-point claims):
 
 | depth | single-stream prose | 4–8 concurrent streams | counting-style single-stream |
 |---|---|---|---|
-| k=3 (+ `MAX_NUM_SEQS=12`) | ~flat vs k=5 | **~+10–15 % aggregate** | ~−25–30 % |
-| k=5 (shipped) | baseline | baseline | baseline |
+| k=3 (+ `MAX_NUM_SEQS=12`) — **shipped** | ~flat vs k=5 | **~+10–15 % aggregate** | ~−25–30 % |
+| k=5 (baseline) | baseline | baseline | baseline |
 | k=7 | ~−15 % | ~−15 % | ~+15 % |
 
 The depth ladder below was measured before the one-shot transport layer;
@@ -709,16 +744,17 @@ knowing before switching:
   holds flat while the concurrent aggregate climbs.
 - **The trade is real**: counting- and repetition-style single-stream
   work (enumerate, transcribe) loses roughly a quarter to a third at
-  k=3. Pick by your traffic mix: concurrent chats and agent churn →
-  k=3 with `MAX_NUM_SEQS=12`; mixed or unknown → k=5; single-stream
-  structured work → k=7.
+  k=3. The shipped profile picks k=3/12 for concurrent chats and agent
+  churn; for counting- or repetition-heavy single-stream work, k=5/8 is
+  the documented alternate, and k=7 is the other end of the dial.
 - Raising `MAX_NUM_SEQS` to 12 with k=3 showed **zero preemptions**
   across the churn battery and no memory-regression (the pool figure is
   unchanged to the token).
 
-To fly the concurrent-serving tier: set
-`num_speculative_tokens=3` in `SPEC_CFG` and `MAX_NUM_SEQS=12` in
-`config/cluster.env`. Everything else in the recipe applies unchanged. The earlier k=3 note (a 3.0 GiB middle tier, FIXLOG
+The shipped profile is this tier: `num_speculative_tokens=3` in `SPEC_CFG`
+and `MAX_NUM_SEQS=12` in `config/cluster.env`. To return to the
+counting-oriented tier, set k=5 and 8 sequences; everything else applies
+unchanged. The earlier k=3 note (a 3.0 GiB middle tier, FIXLOG
 21/22) described the pool-constrained era; the full-pool dial above
 supersedes it.
 

@@ -1,13 +1,13 @@
 # ds41mhc-tile — promote the vendor's own mHC prefill tile to 2048-token steps
 
-An **optional, manually installed** kernel-level patch for this recipe's
-pinned image: a one-line change to flashinfer's mHC tuning default that
-promotes the tile geometry the vendor already ships for hidden-5120 models
-at exactly 4096 prefill tokens (`M64/N24/K64`, two TMA stages, four
-K-splits) to **every plan of 2048 tokens or more**. It is not installed by
-the launcher. At the 4096 fill-first alternative the vendor branch is
-already selected, so the patch is inert there; at the shipped 2048 step
-the fallback tile otherwise runs.
+A kernel-level patch for this recipe's pinned image: a one-line change to
+flashinfer's mHC tuning default that promotes the tile geometry the vendor
+already ships for hidden-5120 models at exactly 4096 prefill tokens
+(`M64/N24/K64`, two TMA stages, four K-splits) to **every plan of 2048
+tokens or more**. The launcher installs it by default after the boot gate
+(`DS41_MHC_TILE=1`). At the 4096 fill-first alternative the vendor branch is
+already selected, so the patch is inert there; without the kit, the shipped
+2048 step uses the fallback tile.
 
 ## Why
 
@@ -17,8 +17,8 @@ profile running 2048-token prefill steps compiles its mHC plans from the
 for this shape class (the predicate algebra demands wider N-tiles at
 prefill token counts). The good geometry already exists in the same file,
 one branch away, shipped by the vendor for the 4096 case. Since v1.23.0
-the shipped step pair is 2048, so the fallback branch is the shipped
-route; this kit remains an optional manual arm, not a bootstrap install.
+the shipped step pair is 2048; the shipped profile arms this kit, so the
+2048 plan uses the promoted tile. Without it the fallback branch runs.
 
 Measured on the fallback shape (a rank-0 profile of 8×2048-token chunks,
 whole-cycle normalized): the projection kernel runs **~2×** with the
@@ -44,12 +44,26 @@ trusting the timing.
   the patch changes a tiling, not the numerics contract (the TF32 +
   split-FP32 dtype path is untouched).
 
-The kit is staged to `~/ds41-flash-tp3/patches/ds41mhc-tile/` by
-`stage-env`, but the bootstrap does not mount or install it. For a manual
-install, copy the staging directory into the container
-(`docker cp … ds41-flash-tp3:/tmp/mhc-kit`), then run the commands below
-inside it. A container restart does not preserve the install; a fresh
-container is stock again.
+The launcher stages the kit under `~/ds41-flash-tp3/patches/ds41mhc-tile/`
+with the other patches and mounts it read-only at `/kit-mhc` inside the
+container. When `DS41_MHC_TILE=1` (the shipped default), the bootstrap
+applies it after the image-identity gate, runs the golden test with
+`--expect patched`, runs `shape_check.py`, and only then starts the engine.
+Set `DS41_MHC_TILE=0` for the stock tile. A container restart is not a
+fresh boot; use the wrapper's `start`. For development, the manual
+commands below can be run inside the container.
+
+## Forwarded mHC environment knobs
+
+The launcher forwards two mHC kernel knobs at their image defaults:
+`B12X_MHC_PREFILL_FINALIZE_THREADS` (`256`) and `B12X_MHC_PDL` (`0`). They
+are independent of this kit: `DS41_MHC_TILE=0` restores the stock tuning
+table but does not disable them.
+
+The image also parses other mHC environment names at import, including the
+`B12X_MHC_PREFILL_TF32_TMA_*` family. On the explicit-geometry call path
+this recipe uses, those TMA_* values are not consumed. Check the pinned
+image's kernel source before relying on them.
 
 ## Apply / revert (inside the container)
 
@@ -57,6 +71,7 @@ container is stock again.
 python3 golden_test.py --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer --expect pristine
 python3 install.py --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer --apply
 python3 golden_test.py --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer --expect patched
+python3 shape_check.py
 python3 install.py --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer --revert
 ```
 

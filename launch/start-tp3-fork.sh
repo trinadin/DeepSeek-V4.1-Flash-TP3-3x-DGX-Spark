@@ -25,17 +25,20 @@
 # kv-cache-memory-bytes 4.8g (with the capacity overlay the pool reads
 # ~5.1M tokens at 1M; quote BLOCKS as the invariant), ctx 1048576 (1M;
 # the reservation pins the pool, not ctx), two parallel prefill slots with the
-# 2048 long-prefill threshold, the large-prefill boost on (a small chat
-# arriving beside a running deep fill queues while the boost holds prefill
-# three steps in four), a static decode-under-prefill share of 0.1 plus the
+# nominal 1024 long-prefill threshold (root-fix R8 raises the effective
+# default-priority clip to the boost chunk; the 2048 step pair bounds it),
+# the large-prefill boost on (a small chat arriving beside a running deep
+# fill queues while the boost holds prefill three steps in four), a static
+# decode-under-prefill share of 0.1 plus the
 # shipped 2048 step pair (a short request DECODING beside that same prefill:
 # ~2 s/token while the fill runs; the measured ladder sits on the
 # PREFILL_COMPUTE_SHARE comment),
 # b12x kernel autotune OFF (heuristic plans ship as prebuilt
 # cubins; boots in roughly half the tuned time, decode parity, a few
-# percent slower one-time cold prefill), DSpark speculative decode k=5
-# ON (~2x single-stream at this pool; the history is in
-# docs/ARCHITECTURE.md's speculative-decode section).
+# percent slower one-time cold prefill), DSpark speculative decode k=3 with
+# MAX_NUM_SEQS=12 ON (the depth/sequence trade is in
+# docs/ARCHITECTURE.md's speculative-decode section), the mHC tile and the
+# front-door admission gate installed after the boot gate.
 #
 # FABRIC: the RoCE pair and the management interface are site-specific.
 # Set NCCL_IB_HCA and NCCL_SOCKET_IFNAME before booting; find the RoCE
@@ -199,7 +202,7 @@ if [ -z "$ENGRAM_CONFIG" ]; then
   ENGRAM_CONFIG='{"cpu_offload":false,"table_memory":"disk"}'
 fi
 # DSpark speculative decoding — empty default = OFF is the bare fallback
-# only; the shipped profile in config/cluster.env sets DSpark k=5 (the
+# only; the shipped profile in config/cluster.env sets DSpark k=3 (the
 # history is in docs/ARCHITECTURE.md's speculative-decode section). However it is
 # set, the JSON must stay COMPACT — it crosses an unquoted word-split
 # expansion in the bootstrap, so any space breaks it into garbage args.
@@ -209,7 +212,7 @@ SPEC_CFG="${SPEC_CFG:-}"
 # read the block count off a healthy boot and hold it constant.
 KV_CACHE_MEMORY_BYTES="${KV_CACHE_MEMORY_BYTES:-4.8g}"
 BLOCK_SIZE="${BLOCK_SIZE:-256}"
-MAX_NUM_SEQS="${MAX_NUM_SEQS:-8}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-12}"
 # The served name: the profile's knob wins, and ALIAS_NAME stays a working
 # alias when the profile does not set one. Resolved ONCE here, because a
 # two-variable fallback inside the serve line lets one of them shadow the
@@ -237,9 +240,10 @@ NCCL_MAX_NCHANNELS="${NCCL_MAX_NCHANNELS:-8}"
 # A/B boot): defaults are prebuilt cubins (0 compilations, 0 measured),
 # engine time ~6.6 min vs ~12-15 tuned, decode 29.5 tok/s (at/above the
 # tuned 28.8-29.3 band), determinism/vision/API PASS. The arena
-# self-budgets at HALF OF FREE MEMORY (_race_budget) and on these boxes the
-# broken MemAvailable means it never self-limits — it was the elastic
-# transient that kernel-OOM-killed early boots. Set "=1" to
+# self-budgets at HALF OF FREE MEMORY (_race_budget), and on these boxes
+# MemAvailable can read 0 under load, so that budget cannot be trusted to
+# protect the box — it was the elastic transient that kernel-OOM-killed
+# early boots. Set "=1" to
 # restore per-shape benchmarking only with a specific reason.
 # b12x MoE tiny-decode kill switch — CORRECTNESS-CRITICAL, default 0:
 # the tiny-decode path checks num_tokens/k/n/activation but NOT
@@ -270,6 +274,8 @@ ROOTFIX_KIT_DIR="${ROOTFIX_KIT_DIR:-$PATCH_ROOT/ds41-rootfix}"
 TOKENCACHE_KIT_DIR="${TOKENCACHE_KIT_DIR:-$PATCH_ROOT/ds41tokencache}"
 ESCAPE_KIT_DIR="${ESCAPE_KIT_DIR:-$PATCH_ROOT/ds41escape}"
 TRIM_KIT_DIR="${TRIM_KIT_DIR:-$PATCH_ROOT/ds41trim}"
+ADMIT_KIT_DIR="${ADMIT_KIT_DIR:-$PATCH_ROOT/ds41admit}"
+MHC_KIT_DIR="${MHC_KIT_DIR:-$PATCH_ROOT/ds41mhc-tile}"
 
 [[ -d "$MODEL_DIR" ]] || { echo "model not staged: $MODEL_DIR" >&2; exit 1; }
 
@@ -522,7 +528,9 @@ fi
 # The root-fix kit (patches/ds41-rootfix/): drains stale prefill
 # reservations left by a client abort, so a later short request can win a
 # turn instead of waiting behind a reservation that can never settle. It is
-# post-gate and touches only the scheduler; inert on healthy traffic.
+# post-gate and touches only the scheduler; its settle path is inert on
+# healthy traffic, while its R8 priority-chunk clause also sets the
+# running-pass clip (see the comments in config/cluster.env).
 # Gated by DS41_ROOTFIX (shipped 1); 0 = stock scheduler.
 if [ "${DS41_ROOTFIX:-1}" = "1" ]; then
   if [ ! -f /kit-rootfix/install.py ]; then
@@ -609,6 +617,40 @@ if [ "${DS41_TRIM:-1}" = "1" ]; then
   echo "[ds41-fork] idle trim installed + golden test PASS (API server only, pid gate)"
 fi
 
+# The front-door admission (patches/ds41admit/): a NEW generation request waits
+# while the API server's node has little room, so a burst becomes a queue
+# instead of a kernel kill. It never refuses; the wait is bounded and async.
+# A source patch of vllm/entrypoints/launchers/app.py (build_app wrapped),
+# STRICT at install and shape-checked against the app the server builds.
+if [ "${DS41_ADMIT:-1}" = "1" ]; then
+  if [ ! -f /kit-admit/install.py ] || [ ! -f /kit-admit/ds41admit_boot.py ]; then
+    echo "[ds41-fork] DS41_ADMIT=1 but /kit-admit/install.py is ABSENT" >&2
+    exit 1
+  fi
+  _sp=/usr/local/lib/python3.12/dist-packages
+  cp /kit-admit/ds41admit_boot.py "$_sp/ds41admit_boot.py" || exit 1
+  python3 /kit-admit/install.py --vllm-root "$_sp/vllm" --apply || exit 1
+  python3 /kit-admit/install.py --vllm-root "$_sp/vllm" --verify || exit 1
+  ( cd /kit-admit && PYTHONPATH=/kit-admit python3 golden_test.py ) || exit 1
+  ( cd /kit-admit && python3 shape_check.py ) || {
+    echo "[ds41-fork] ds41admit SHAPE CHECK failed" >&2
+    exit 1
+  }
+  echo "[ds41-fork] front-door admission patched + verify PASS + golden PASS + shape PASS"
+else
+  # DS41_ADMIT=0: the mounted shape check proves the gate is ABSENT from the
+  # app the server builds; there is no other way to tell off from still-attached.
+  if [ -f /kit-admit/shape_check.py ]; then
+    ( cd /kit-admit && python3 shape_check.py ) || {
+      echo "[ds41-fork] ds41admit SHAPE CHECK failed (disarmed)" >&2
+      exit 1
+    }
+    echo "[ds41admit] disarmed (DS41_ADMIT=0, bootstrap pid $$); front-door admission proven absent from the app"
+  else
+    echo "[ds41-fork] front-door admission DISARMED (no kit mounted; nothing to prove)" >&2
+  fi
+fi
+
 # The session-prefix pin (optional kit at patches/ds41-pin/): resumed
 # sessions keep their first token at the cache-hit class after whole-pool
 # eviction storms. Gated by DS41_PIN (default 1 — the measured posture);
@@ -624,6 +666,28 @@ if [ "${DS41_PIN:-1}" = "1" ]; then
   python3 /kit-pin/golden_test.py \
     --vllm-root /usr/local/lib/python3.12/dist-packages/vllm || exit 1
   echo "[ds41-fork] session-prefix pin installed + golden test PASS (post-gate)"
+fi
+
+# The mHC prefill-projection geometry (patches/ds41mhc-tile/): promote the
+# vendor's measured 4096-token tile to every >=2048-token plan. No dtype or
+# precision change. STRICT at install: the golden test runs the image's own
+# predicate algebra and must pass, or the boot stops here.
+if [ "${DS41_MHC_TILE:-1}" = "1" ]; then
+  if [ ! -f /kit-mhc/install.py ]; then
+    echo "[ds41-fork] DS41_MHC_TILE=1 but /kit-mhc/install.py is ABSENT" >&2
+    exit 1
+  fi
+  python3 /kit-mhc/install.py \
+    --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer \
+    --apply || exit 1
+  python3 /kit-mhc/golden_test.py \
+    --flashinfer-root /usr/local/lib/python3.12/dist-packages/flashinfer \
+    --expect patched || exit 1
+  ( cd /kit-mhc && python3 shape_check.py ) || {
+    echo "[ds41-fork] ds41mhc SHAPE CHECK failed" >&2
+    exit 1
+  }
+  echo "[ds41-fork] mHC prefill geometry installed + golden test PASS (post-gate)"
 fi
 
 # The coded expert-scales overlay (patches/ds41-w3/): five kernel files
@@ -731,7 +795,7 @@ exec vllm serve /model \
   --limit-mm-per-prompt "${LIMIT_MM}" \
   --port "${PORT:-8600}" \
   --block-size "${BLOCK_SIZE:-256}" \
-  --max-num-seqs "${MAX_NUM_SEQS:-8}" \
+  --max-num-seqs "${MAX_NUM_SEQS:-12}" \
   --max-num-batched-tokens "${MNBT}" \
   ${SPEC_FLAG} \
   ${PREFILL_FLAGS} \
@@ -757,11 +821,13 @@ PROBE_OUT="${PROBE_OUT:-/tmp/ds41-boot-probe.txt}"
 PROBE_INTERVAL="${PROBE_INTERVAL:-5}"
 PROBE_MAX_SECONDS="${PROBE_MAX_SECONDS:-2700}"
 
-# MemAvailable is NOT a usable signal on these boxes: it is reported as 0
+# MemAvailable is NOT a headroom measure on these boxes: it can read 0
 # while MemFree is ~3 GiB, with no memory pressure, no cgroup limit and no
-# dirty page cache. The engine's own engram budget check compares against
-# that number, which is why it "cannot see" the headroom. So the probe
-# measures what the kernel can actually HAND OUT:
+# dirty page cache. The front-door admission gate uses it only as a coarse
+# low-water trigger with a bounded wait (docs/KNOWN-ISSUES.md). The engine's
+# own engram budget check compares against that number, which is why it
+# "cannot see" the headroom. So the probe measures what the kernel can
+# actually HAND OUT:
 #     reclaimable = MemFree + SReclaimable + (Active(file)+Inactive(file) - Unevictable)
 # and keeps the minimum across the boot.
 sample_memory() {
@@ -942,6 +1008,8 @@ run_args=(
   -v "${TOKENCACHE_KIT_DIR}":/kit-tokencache:ro \
   -v "${ESCAPE_KIT_DIR}":/kit-escape:ro \
   -v "${TRIM_KIT_DIR}":/kit-trim:ro \
+  -v "${ADMIT_KIT_DIR}":/kit-admit:ro \
+  -v "${MHC_KIT_DIR}":/kit-mhc:ro \
   -e NCCL_IB_HCA="${NCCL_IB_HCA:?set NCCL_IB_HCA to your RoCE port pair}"
   -e NCCL_CROSS_NIC=1
   -e NCCL_IB_SUBNET_AWARE_ROUTING=1 -e NCCL_IB_SUBNET_PREFIX_LEN=24
@@ -1009,6 +1077,18 @@ run_args=(
   -e DS41_TOKENCACHE_LOG_EVERY="${DS41_TOKENCACHE_LOG_EVERY:-4096}"
   -e DS41_TOKENCACHE_LOG_SECONDS="${DS41_TOKENCACHE_LOG_SECONDS:-600}"
   -e DS41_ESCAPE="${DS41_ESCAPE:-1}"
+  -e DS41_TRIM="${DS41_TRIM:-1}"
+  -e DS41_TRIM_FORCE_S="${DS41_TRIM_FORCE_S:-120}"
+  -e DS41_TRIM_FORCE_MAX_RUNNING="${DS41_TRIM_FORCE_MAX_RUNNING:-2}"
+  -e DS41_TRIM_POLL_S="${DS41_TRIM_POLL_S:-10}"
+  -e DS41_TRIM_IDLE_POLLS="${DS41_TRIM_IDLE_POLLS:-3}"
+  -e DS41_ADMIT="${DS41_ADMIT:-1}"
+  -e DS41_ADMIT_FLOOR_MIB="${DS41_ADMIT_FLOOR_MIB:-1200}"
+  -e DS41_ADMIT_MAX_WAIT_S="${DS41_ADMIT_MAX_WAIT_S:-180}"
+  -e DS41_ADMIT_POLL_MS="${DS41_ADMIT_POLL_MS:-250}"
+  -e DS41_MHC_TILE="${DS41_MHC_TILE:-1}"
+  -e B12X_MHC_PREFILL_FINALIZE_THREADS="${B12X_MHC_PREFILL_FINALIZE_THREADS:-256}"
+  -e B12X_MHC_PDL="${B12X_MHC_PDL:-0}"
   -e DS41_ROOTFIX="${DS41_ROOTFIX:-1}"
   -e VLLM_DS41_BOOST_CHUNK_TOKENS="${VLLM_DS41_BOOST_CHUNK_TOKENS:-4096}"
   -e VLLM_DS41_PAR1_REORDER="${VLLM_DS41_PAR1_REORDER:-0}"
