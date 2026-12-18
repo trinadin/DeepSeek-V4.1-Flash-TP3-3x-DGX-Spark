@@ -4,10 +4,22 @@ All figures are single-boot point estimates on this hardware class and are
 reported with the conditions around them. The last full card was measured on
 the **1017 checkpoint** under the **pre-v1.25.0** profile (DSpark k=5,
 `MAX_NUM_SEQS=8`, threshold 2048); the cards state the transport posture of
-their decode rows. v1.25.0 changes the default depth, sequence cap and
-threshold and installs the mHC tile and admission gate. It does not present a
-new full card, so the historical rows below are not claims for the v1.25.0
-defaults.
+their decode rows. The 1214 checkpoint entered at v1.24.0, v1.25.0 changed the
+default depth, sequence cap and threshold and installed the mHC tile and
+admission gate, and v1.26.0 changed the shipped checkpoint to its MoonMath
+build. None presents a new full card, so the historical rows below are not
+claims for the current defaults.
+
+## The v1.26.0 checkpoint update
+
+v1.26.0 ships the 1214 MoonMath abliterated checkpoint. The upstream 1214 base
+and this build share the architecture, quantisation, tokenizer and metadata;
+no tuned serving constant changed. The build passed the capability,
+quality-degeneration (against two baseline runs), refusal/empty,
+million-token-needle and NaN gates; a paired knowledge axis was reported at
+parity (the bootstrap interval included zero), and the KV pool was unchanged.
+Those gates and readouts are correctness checks, not a new speed card. The
+last full card remains the 1017 one.
 
 ## The v1.25.0 profile update
 

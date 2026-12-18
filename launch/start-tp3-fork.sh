@@ -222,7 +222,7 @@ SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-${ALIAS_NAME:-main}}"
 TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-deepseek_v41}"
 REASONING_PARSER="${REASONING_PARSER:-deepseek_v41}"
 DIST_MASTER_PORT="${DIST_MASTER_PORT:-25000}"
-MODEL_DIR="${MODEL_DIR:-$HOME/models/deepseek-v4.1-flash-1214-1589ebaa}"
+MODEL_DIR="${MODEL_DIR:-$HOME/models/deepseek-v4.1-flash-1214-uncensored-moonmath}"
 CONTAINER_NAME="${CONTAINER_NAME:-ds41-flash-tp3}"
 EXTRA_SERVE_ARGS="${EXTRA_SERVE_ARGS:-}"
 # Fabric selectors — site-specific; fill them in before booting. The guard

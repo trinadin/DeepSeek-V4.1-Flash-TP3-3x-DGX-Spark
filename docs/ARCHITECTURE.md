@@ -758,51 +758,39 @@ unchanged. The earlier k=3 note (a 3.0 GiB middle tier, FIXLOG
 21/22) described the pool-constrained era; the full-pool dial above
 supersedes it.
 
-## Alternate weights: abliterated builds as a switchable alias
+## Shipped weights: the 1214 MoonMath build
 
-The recipe runs any checkpoint with the same architecture. Abliterated
-(uncensored) community builds of this model are a drop-in **weights swap**:
-identical mechanics (the KV pool, boot gate and step walls were unchanged
-to the token in validation), different behavior. The safe pattern, measured
-end to end on this hardware class:
+The shipped checkpoint is
+`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65` — an
+abliterated (uncensored) community build of
+`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa`. The two share the
+architecture, quantisation, tokenizer, chat template and metadata. They
+differ in 23 of the 48 shards and are otherwise the same model, so every
+tuned serving constant, kit and boot gate applies unchanged. The upstream base
+remains a drop-in alternative: pointing `MODEL_DIR` at it (or back at this
+build) and rebooting is the whole switch; nothing is deleted.
 
 **Splice, don't copy.** Diff the build's published shard manifest against
-the base checkpoint's: for the build validated here, **23 of 48 shards
-differ**; the other 25 are byte-identical and can be **hard-linked** from
-the already-staged base checkpoint (zero extra bytes), with the four
-metadata files taken from the base (verify them against the publisher's
-manifest). SHA-256-verify every fetched shard against the publisher's
-published manifest before trusting it — never a local checksum file alone.
-
-**Switch by alias, not by overwrite.** Keep the base checkpoint as the
-default `MODEL_DIR` and add a second configuration that differs by exactly
-`MODEL_DIR` (the spliced build) plus an alias — and since v1.9.0 the
-launcher accepts **multiple served names**
-(`SERVED_MODEL_NAME="uncensored main"`), so clients pinned to either name
-keep working and the weights in force are always distinguishable at the
-API. One boot switches between the two builds; nothing is deleted.
-
-**Gate the swap, don't trust the card.** A weights change is the one class
-where a benchmark cannot catch the failure. The veto set that shipped this
-build, all pre-declared before the first boot: the capability battery
-(14/14, identical to the incumbent), a degeneration band from **two**
-baseline runs of the incumbent, refusal/empty rates, a million-token
-needle retrieval, a NaN gate, and a **paired** knowledge axis (285 fixed
-MMLU items, letter-only, bootstrap CI) against the incumbent's own run on
-the same items. The validated build read knowledge parity (a delta inside
-its own bootstrap noise) with the pool unchanged to the token.
+the base checkpoint's: 23 of 48 shards differ, the other 25 are
+byte-identical and can be hard-linked from the already-staged base
+(zero extra bytes). The config, index, tokenizer, tokenizer config and chat
+template are byte-identical too. Verify every fetched shard against its
+published SHA-256 and every metadata/chat-template file against the
+publisher's published digest (a git blob SHA-1 for these non-LFS files)
+before trusting it — never a local checksum file alone.
 
 **The delta splice: the edited tensors only (~1.2 GiB instead of
-~160 GiB).** For the build validated here, the edit is small at the tensor
-level — **at most 108 of the model's 96,085 tensors: the manifest's
-candidates, 92 of them in the layers whose shards differ**: the refusal
-direction projected out of two projections (the attention output projection
-and the shared-expert down projection) across 23 layers. One layer's tensors
-per shard *file*, so the edit sits across 23 of the 48 files — which is why
-the shard route costs ~160 GiB. `tools/splice-delta.py` takes the other route:
+~160 GiB).** The edit is small at the tensor level: 108 candidate tensors
+in the manifest, 92 of them in the 23 shards whose layers changed — the
+refusal direction projected out of two projections (the attention output
+projection and the shared-expert down projection) across 23 layers. One
+layer's tensors per shard *file*, so the edit sits across 23 of the 48 files
+— which is why the shard route costs ~160 GiB. `tools/splice-delta.py` takes
+the other route:
 
-- it reads the tensor list for the build from a small manifest
-  (`tools/abliterated-delta-moonmath.json`),
+- it reads the tensor list for the build from
+  `tools/abliterated-delta-moonmath-1214.json` (the 1017 manifest remains at
+  `tools/abliterated-delta-moonmath.json`),
 - fetches **only those tensors' byte ranges** from the publisher's shard
   files over HTTP range requests (no whole shard is downloaded — this tool
   hosts and redistributes no weight bytes),
@@ -817,32 +805,51 @@ the shard route costs ~160 GiB. `tools/splice-delta.py` takes the other route:
   an anonymous reader of a gated build), a shard with no published SHA-256,
   a build with shards or a tensor layout the base does not have — and never
   writes into the base directory or any directory inside it,
-- checks the metadata files against the publisher's listing **before it
-  rebuilds anything** — a base copy that is not the build's own file stops
-  the run with nothing written — then hash-checks and hard-links the 25
-  identical shards (zero extra bytes), copies those files, and writes a
-  provenance marker.
+- checks the metadata files and chat template against the publisher's
+  listing **before it rebuilds anything** — a base copy that is not the
+  build's own file stops the run with nothing written — then hash-checks and
+  hard-links the 25 identical shards (zero extra bytes), copies those files,
+  and writes a provenance marker.
 
 ```sh
-python3 tools/splice-delta.py --base-dir /path/to/deepseek-v4.1-flash-1017 \
-    --manifest tools/abliterated-delta-moonmath.json
-# -> a sibling directory: all 48 shards and the four metadata files
-#    bit-for-bit the publisher's build, plus _SPLICE_SOURCE.json; any
-#    other published file is absent. If a metadata file in the base is not
-#    the build's own, the tool refuses before it rebuilds anything.
-#    (The build here is public. For a gated one: request access, `hf auth
-#    login`, then add --token-file ~/.cache/huggingface/token — the token
-#    goes to the hub alone.)
+python3 tools/splice-delta.py --base-dir /path/to/deepseek-v4.1-flash-1214 \
+    --manifest tools/abliterated-delta-moonmath-1214.json
+# -> a sibling directory: all 48 shards, the metadata files and the chat
+#    template, plus _SPLICE_SOURCE.json; any other published file is absent.
+#    Add _DOWNLOAD_COMPLETE.json as the Quickstart says before serving.
+#    If a metadata file in the base is not the build's own, the tool refuses
+#    before it rebuilds anything. (The build is public. For a gated one:
+#    request access, `hf auth login`, then add --token-file
+#    ~/.cache/huggingface/token — the token goes to the hub alone.)
 ```
 
 Over a hundred times less download than the shard route, at the cost of
 ~160 GiB of local disk for the rebuilt shards. The tool's desk test —
 `python3 tools/test_splice_delta.py`, synthetic shards and no network —
-covers eighteen properties, the bit-exactness and fail-closed ones above
-among them (the same proof the "fails closed" claim rests on), and runs
-on Python 3.8, 3.9, 3.13 and 3.14. The result is the same checkpoint either
-way — serve it exactly as described above.
+covers its bit-exactness and fail-closed properties, including the verified
+copy of the optional chat template, and runs on Python 3.8, 3.9, 3.13 and
+3.14. The result is the same checkpoint either way — serve it exactly as
+described above.
 
-The validated build referenced above is
-`MoonMath-ai/DeepSeek-V4.1-Flash-1017-uncensored` — an external community
-build, used here as weights input only.
+**Gate the swap, don't trust the card.** A weights change is the one class
+where a benchmark cannot catch the failure. The acceptance set for this
+build was declared before its first boot: the capability battery (14/14), a
+quality-degeneration comparison against **two** baseline runs of the
+incumbent, refusal/empty rates, a million-token needle retrieval, a NaN
+check, and a **paired** knowledge axis (285 fixed MMLU items, letter-only,
+bootstrap CI) reported against the incumbent's own run on the same items.
+The build passed the capability, quality-degeneration, refusal/empty,
+needle and NaN gates; its knowledge accuracy was at parity (the bootstrap
+interval included zero), and the KV pool was unchanged. No new full speed
+card was run.
+
+**Names and switching.** The shipped profile serves one API name, `main`;
+the weights in `MODEL_DIR` are what distinguish the builds. The launcher
+also accepts a space-separated `SERVED_MODEL_NAME` list (since v1.9.0), so an
+operator who wants a second explicit name can add it; that is a naming
+choice, not part of the weight switch. One boot changes between the upstream
+base and the MoonMath build; nothing is deleted.
+
+The validated build is
+`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65` — an external
+community build, MIT, used here as weights input only.

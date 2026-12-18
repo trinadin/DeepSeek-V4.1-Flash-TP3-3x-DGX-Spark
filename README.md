@@ -1,6 +1,6 @@
 ---
 license: mit
-base_model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+base_model: MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored
 library_name: vllm
 tags:
 - serving-recipe
@@ -12,19 +12,24 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.25.0.** It sets the shipped serving profile to the
+**This README describes v1.26.0.** The shipped checkpoint is the 1214 MoonMath
+uncensored build of DeepSeek-V4.1-Flash-1214
+(`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65`), an abliterated
+community weights build of the upstream checkpoint. The serving profile is the
 concurrent-serving posture: DSpark k=3 with `MAX_NUM_SEQS=12`, the nominal 1024
 long-prefill threshold, the mHC prefill tile installed by the bootstrap, and the
-front-door admission gate. The checkpoint remains DeepSeek-V4.1-Flash-1214 and the
-literal-tokenization escape stays enabled. The k=5/8 form and the
-boost-chunk-at-1024 form remain documented alternatives, not shipped profiles.
-See the
-[changelog](CHANGELOG.md) and [Benchmarks](docs/BENCHMARKS.md#the-v1250-profile-update).
+front-door admission gate. The literal-tokenization escape stays enabled. The
+k=5/8 form and the boost-chunk-at-1024 form remain documented alternatives, not
+shipped profiles. See the
+[changelog](CHANGELOG.md) and [Benchmarks](docs/BENCHMARKS.md#the-v1260-checkpoint-update).
 The recipe is one topology and one serving posture, not a family of configurations.
+[Architecture](docs/ARCHITECTURE.md#shipped-weights-the-1214-moonmath-build)
+covers the shipped checkpoint, its upstream base and the delta-splice route.
 
-**TL;DR** — Serve DeepSeek-V4.1-Flash (552B total, native FP4+FP8 MoE with a
-196B engram conditional-memory block) tensor-parallel across three DGX
-Sparks on a 200G RoCE triangle, on a public digest-pinned Docker image.
+**TL;DR** — Serve the 1214 MoonMath build of DeepSeek-V4.1-Flash (552B total,
+native FP4+FP8 MoE with a 196B engram conditional-memory block)
+tensor-parallel across three DGX Sparks on a 200G RoCE triangle, on a public
+digest-pinned Docker image.
 The shipped **serving profile** is tuned to stay up and stay interactive
 under load: ~4.8 GiB KV at **1M context** (~5.1M-token pool), **DSpark k=3
 with `MAX_NUM_SEQS=12`**, the **2048 deep-prefill step pair** with **two
@@ -41,12 +46,13 @@ shipped posture.
 
 **Reading the performance rows.** The last full card was measured on the **1017
 checkpoint** under the previous **k=5/8, threshold-2048** profile; the cards
-state the transport posture of their decode rows. v1.25.0 changes the default
-depth, sequence cap and threshold, installs the mHC tile, and adds the
-admission gate; it does not present a new full card. The historical rows are
-labelled in [Benchmarks](docs/BENCHMARKS.md); the relative depth and threshold
-trade-offs remain in [Architecture](docs/ARCHITECTURE.md). A stock boot runs
-PYNCCL; the one-shot transport remains an optional layer.
+state the transport posture of their decode rows. v1.25.0 changed the default
+depth, sequence cap and threshold, installed the mHC tile and the admission
+gate; v1.26.0 changes the shipped checkpoint. Neither release adds a new full
+card. The historical rows are labelled in [Benchmarks](docs/BENCHMARKS.md); the
+relative depth and threshold trade-offs remain in
+[Architecture](docs/ARCHITECTURE.md). A stock boot runs PYNCCL; the one-shot
+transport remains an optional layer.
 
 ## The v1.20.0 front-end experiment (reverted)
 
@@ -99,7 +105,7 @@ long-prompt-heavy workload.
 **What v1.20.0 does not change.** The worker-front-end experiment was not a
 serving-profile change. That release kept the then-shipped posture (k=5, 8
 sequences, threshold 2048, stock PYNCCL with the one-shot transport as the
-opt-in). The v1.25.0 defaults are those in `config/cluster.env`; the k=5/8 form
+opt-in). The current defaults are those in `config/cluster.env`; the k=5/8 form
 and the armed transport remain documented manual alternatives.
 
 **What this recipe is — and is not.** It is a single-lane, single-model
@@ -143,7 +149,7 @@ Prerequisites:
   every box; key-based SSH between the three boxes (the wrapper uses
   `BatchMode=yes`); `hf` with network access for the one-time checkpoint pull
 - roughly 1 TB free on the checkpoint filesystem for the checkpoint plus the
-  b12x compile cache; the alternate-weights route needs another ~160 GiB
+  b12x compile cache; the delta-splice route needs another ~160 GiB
 
 ## Quick start
 
@@ -157,12 +163,12 @@ run while the fabric selectors still hold placeholders.
 # once per box: the image (digest-pinned; a tag can move, a digest cannot)
 docker pull eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595
 
-# once per box: the 1214 checkpoint into MODEL_DIR. It is 51 LFS files totaling
-# ~510 GB: 48 weight/engram shards at the root (including two ~101.5 GB Engram
-# tables) plus three image assets. Check them against the Hub's sha256 manifest
-# before serving.
-hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
-  --revision 1589ebaa --local-dir "$MODEL_DIR"
+# once per box: the shipped 1214 MoonMath checkpoint into MODEL_DIR. It has 48
+# weight/engram shards at the root (including two ~101.5 GB Engram tables) and
+# the metadata files; check the shards against the Hub's sha256 manifest before
+# serving.
+hf download MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored \
+  --revision 436dfd65 --local-dir "$MODEL_DIR"
 ```
 
 The boot gate proves the checkpoint is a complete snapshot (48 shards at
@@ -272,7 +278,7 @@ needs Docker and the container log on the head, with no staged path.
 | Component | Pin |
 |---|---|
 | Image | `eugr/spark-vllm-b12x:nightly-20261015` (digest `sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595`) |
-| Checkpoint | `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa` — 51 LFS files sha256-verified against the Hub manifest; ~510 GB / ~475 GiB in 48 shards (two ~101.5 GB Engram tables); each rank loads ~95 GiB of weights |
+| Checkpoint | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65` — an abliterated build of `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa`; 23 of 48 shards differ from the upstream checkpoint, the other 25 and the metadata/chat-template files are byte-identical; ~510 GB / ~475 GiB in 48 shards (two ~101.5 GB Engram tables); each rank loads ~95 GiB of weights |
 | vLLM | `v0.1.dev21830+g8244d1c44.d20261015` (fork build) |
 | MoE backend | `B12X_MXFP4_MXFP8` (b12x, with the tiny-decode kill switch on) |
 | Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
@@ -290,7 +296,7 @@ needs Docker and the container log on the head, with no staged path.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — memory floor, valve and the
   tokenizer piece cache, prefill step,
   decode stack, transport, bring-up walls, hardware, engram, vision, speculative decode,
-  alternate weights.
+  shipped weights and the upstream base.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — served numbers, depth and concurrency,
   comparison with other recipes.
 - [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) — the exhaustive environment, the
@@ -311,6 +317,7 @@ needs Docker and the container log on the head, with no staged path.
 - The eugr/spark-vllm-b12x project (the spark-vllm-docker lineage) — the b12x images and the
   GB10-optimized kernels this recipe runs on
 - DeepSeek — the model and the V4.1 reference encoder (the literal-tokenization and tool-result turn semantics; MIT, notice included with `patches/ds41escape/`)
+- MoonMath-ai — the 1214 MoonMath uncensored/abliterated weights (MIT)
 - The MiaAI-Lab recipe — the NCCL buffer-cap fix (their documented
   4.7 GiB → 139 MiB change is what unlocked the head node), and the
   SGLang comparison numbers

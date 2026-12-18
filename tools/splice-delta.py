@@ -19,13 +19,14 @@ first: each one the splice will copy is checked against the build's published
 digest, and a copy that is not the build's own file stops the run before a
 single shard is rebuilt (a file the listing carries no digest for is copied,
 with a note). How many shards
-differ and how large the edit is for the build shipped here is stated in the
-manifest's "note".
+differ and how large the edit is for the build a manifest describes is stated
+in that manifest's "note".
 
 WHAT IT DOES NOT DO. It does not boot, start, stop or switch anything, and it
 never writes into the base checkpoint directory. The output is a sibling
 directory: hard links to the base's identical shards (zero extra bytes), the
-rebuilt shards, copies of the metadata files, and a provenance marker. It
+rebuilt shards, copies of the metadata and chat-template files, and a
+provenance marker. It
 hosts and redistributes no weight bytes: every edited tensor is fetched from
 the publisher by the person running the tool.
 
@@ -74,9 +75,9 @@ UA = {"User-Agent": "splice-delta/1.0 (partial checkpoint assembly)"}
 METADATA = ("config.json", "model.safetensors.index.json", "tokenizer.json",
             "tokenizer_config.json")
 # copied as well when the build publishes one: a build may change its
-# generation defaults, and a splice that dropped the file would serve the
-# base's without a word
-OPTIONAL_METADATA = ("generation_config.json",)
+# generation defaults or chat template, and a splice that dropped either
+# would serve the base's without a word
+OPTIONAL_METADATA = ("generation_config.json", "chat_template.jinja")
 RETRIES = 5
 HUB = "huggingface.co"
 MASKED = "*" * 64     # what the hub returns instead of a digest, to anonymous readers of a gated file

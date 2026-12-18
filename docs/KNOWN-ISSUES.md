@@ -3,16 +3,17 @@
 Current, honest caveats. None of these is a reason the lane is down; they are
 the things a reader should know before treating a number as a promise.
 
-## The last full card predates the shipped profile
+## The last full card predates the shipped profile and checkpoint
 
 The last full card was measured on the 1017 checkpoint under the pre-v1.25.0
 profile (DSpark k=5, `MAX_NUM_SEQS=8`, threshold 2048); its rows are in
-[`BENCHMARKS.md`](BENCHMARKS.md#public-stack-card-2026-12). v1.25.0 changes
-the depth, sequence cap and threshold and installs the mHC tile and admission
-gate, so it does not present a new full card. On that card c12 was below c8
-because the then-shipped cap of 8 queued four streams; that was a property of
-that card's sequence cap, not a regression. The long-prefill choice is now
-governed by the root fix's R8 clause; see [Decisions](DECISIONS.md).
+[`BENCHMARKS.md`](BENCHMARKS.md#public-stack-card-2026-12). v1.24.0 moved the
+base checkpoint to 1214, v1.25.0 changed the depth, sequence cap and threshold
+and installs the mHC tile and admission gate, and v1.26.0 moved the shipped
+checkpoint to its MoonMath build. None presents a new full card. On that card
+c12 was below c8 because the then-shipped cap of 8 queued four streams; that
+was a property of that card's sequence cap, not a regression. The long-prefill
+choice is now governed by the root fix's R8 clause; see [Decisions](DECISIONS.md).
 
 ## The API server can grow on a long-lived lane
 

@@ -1,5 +1,25 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v1.26.0 — the 1214 MoonMath checkpoint)** — the shipped checkpoint
+  moves from the upstream `deepseek-ai/DeepSeek-V4.1-Flash-1214 @ 1589ebaa`
+  weights to the `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored @ 436dfd65`
+  abliterated (uncensored) build. It is the same architecture, tokenisation and
+  quantisation: 23 of the 48 shards differ from the upstream checkpoint; the
+  other 25 shards, the metadata files and the chat template are byte-identical.
+  The default `MODEL_DIR` now names the MoonMath checkpoint, and the quickstart
+  downloads it; every tuned serving constant, kit and engine setting is carried
+  unchanged. `tools/abliterated-delta-moonmath-1214.json` (108 candidate
+  tensors, 92 in the changed shards) lets a staged upstream base rebuild the
+  checkpoint with `tools/splice-delta.py`; that tool now also checks and copies
+  the optional `chat_template.jinja` (FIXLOG 55), so the delta output is
+  complete. The pre-declared gates — capability battery, degeneration
+  comparison against two baseline runs, refusal/empty, a million-token needle
+  and NaN — passed; the paired 285-item knowledge axis was reported as its own
+  readout and read parity, and the KV pool was unchanged. No new full speed
+  card accompanies the release; the last card remains the 1017 one. Docs
+  updated across README, configuration, architecture, benchmarks, known issues
+  and FIXLOG 55.
+
 - **2026-12 (v1.25.0 — the concurrent default, the mHC tile wired, and the
   front-door admission gate)** — the shipped profile moves to the
   concurrent-serving posture the recipe documented as its interactive alternate.

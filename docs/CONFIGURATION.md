@@ -28,7 +28,7 @@ IMAGE_CONTENT_SHA256="41e4f9a3005bca761eb883c6565c1a3667cfbb014d49ec3d97735c7cfe
 KV_CACHE_MEMORY_BYTES=4.8g         # the serving profile's ~4.8 GiB pin
 GMU=0.85
 CTX=1048576
-MODEL_DIR="/home/YOURUSER/models/deepseek-v4.1-flash-1214-1589ebaa"
+MODEL_DIR="/home/YOURUSER/models/deepseek-v4.1-flash-1214-uncensored-moonmath"
 SPEC_CFG='{"method":"dspark","num_speculative_tokens":3,"draft_tensor_parallel_size":3,"draft_sample_method":"greedy","rejection_sample_method":"block"}'
 PAR_PREFILLS=2                     # two prefill slots: a chat arriving beside a deep
                                    # fill prefills alongside it (v1.22.0, FIXLOG 51)
@@ -135,6 +135,21 @@ Three settings that matter as much are not in this file, because they
 belong to the nodes rather than to the launch: the memory reserve
 (`vm.min_free_kbytes`, at 256 MiB when the valve's floor was measured), the
 valve that keeps the margin above it, and `vm.swappiness` — see [The host memory floor](ARCHITECTURE.md#the-host-memory-floor-vmmin_free_kbytes).
+
+## The v1.26.0 checkpoint update
+
+v1.26.0 ships the 1214 MoonMath uncensored build of the checkpoint. The
+upstream 1214 base and the MoonMath build have the same architecture,
+quantisation, tokenizer and metadata; only the weights differ. No tuned
+serving or engine constant changes, and every tuned default in the v1.25.0
+table below is carried.
+
+| constant | v1.25.0 | v1.26.0 | status |
+|---|---|---|---|
+| `MODEL_DIR` default | `/home/YOURUSER/models/deepseek-v4.1-flash-1214-1589ebaa` | `/home/YOURUSER/models/deepseek-v4.1-flash-1214-uncensored-moonmath` | **changed** |
+
+The build and its upstream base are interchangeable through `MODEL_DIR`; see
+[Architecture](ARCHITECTURE.md#shipped-weights-the-1214-moonmath-build).
 
 ## The v1.25.0 profile update
 

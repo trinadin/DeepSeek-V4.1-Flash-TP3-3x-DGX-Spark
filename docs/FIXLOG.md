@@ -330,3 +330,25 @@ consequences are the measured dial recorded in Architecture.
 bounded, never refuses, and is disabled by `DS41_ADMIT=0`. The k=5/8 form
 and the one-shot transport remain manual alternatives, not a second shipped
 profile. A full public card of the v1.25.0 defaults has not been run.
+
+## 55. The delta-splice builder dropped the chat template (v1.26.0)
+
+**Symptom.** A checkpoint prepared by `tools/splice-delta.py` had all 48 shards
+and the four metadata files, but not the `chat_template.jinja` that the 1214
+repositories publish alongside them. The built directory was therefore not the
+complete published checkpoint.
+
+**Cause.** The tool's fixed copy set was written for the earlier 1017 build and
+listed only config, index, tokenizer and tokenizer config. The chat template is
+a separate file in the model hub listing.
+
+**Fix.** The tool now treats `chat_template.jinja` as optional metadata: when
+the build's file listing includes it, the base copy is checked against the
+publisher's listing before anything is rebuilt, it is copied with the metadata
+files, and it is named in the provenance marker. A base directory without the
+file is refused when the build publishes it. The synthetic test's optional-file
+case now covers the template.
+
+**Evidence.** `python3 tools/test_splice_delta.py` — synthetic shards, no
+network — exercises the copy and marker. The 1214 manifest and the tool
+change ship in v1.26.0. No new performance card.

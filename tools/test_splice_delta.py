@@ -23,9 +23,10 @@ properties, with no network and no real weights:
   13. the metadata is checked before anything is rebuilt: a base copy that is
      not the build's own file, a file the base directory lacks, a file the
      build's listing lacks — each refused, with no output directory,
-  14. the optional generation-defaults file is copied when the build
-     publishes one, skipped when it does not, and refused when the base
-     directory has no copy of it,
+  14. optional build files (generation defaults, chat template) are copied
+     when the build publishes them and the base has them, skipped when not
+     published, and refused when the base directory has no copy of one the
+     build publishes,
   15. a file listing of several pages is followed on the hub only: a
      next-page link that leaves the hub is not followed, and nothing is
      sent to it,
@@ -483,6 +484,25 @@ def main() -> int:
             refused = (not o11.exists() and not fetched and "has no copy" in err)
             judge("14c", refused, "build publishes one and the base directory has none: refused "
                   "(no output directory)")
+
+            # case 14d: the chat template is optional metadata too
+            tmpl = "chat_template.jinja"
+            tmpl_bytes = b"{% for m in messages %}{{ m['content'] }}{% endfor %}"
+            tmpl_entry = {"sha256": None, "git_sha1": sd.git_blob_sha1(tmpl_bytes),
+                          "size": len(tmpl_bytes)}
+            (b / tmpl).write_bytes(tmpl_bytes)
+            sd.hub_tree, sd.fetch_range = build_listing({tmpl: tmpl_entry}), fake_range4
+            o12 = d / "out-chat-template"
+            code = run(o12)
+            marker = o12 / "_SPLICE_SOURCE.json"
+            copied = (code == 0 and (o12 / tmpl).is_file()
+                      and (o12 / tmpl).read_bytes() == tmpl_bytes
+                      and marker.is_file()
+                      and tmpl in json.loads(marker.read_text())["metadata_files"])
+            judge("14d", copied, "build publishes chat_template.jinja and the base has it: "
+                  "copied, and listed in the marker")
+            (b / tmpl).unlink()
+            del fetched[:]
 
             # case 18: a base staged as symlinks into a blobs directory — the
             # hub's cache layout — is linked by the blobs, not by the symlinks.
