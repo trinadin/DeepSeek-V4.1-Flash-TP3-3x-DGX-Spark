@@ -52,28 +52,86 @@ Stop the deployment with the layer profile, then start it again. A stale
 container from a previous name can hold the port; `docker ps` shows it and
 `docker logs` identifies it. Do not run two engines on one head.
 
+## Memory layer did not arm
+
+Expected in the API server log:
+
+```text
+[ds41layer] admission armed ...
+[ds41layer] trim armed ...
+```
+
+If either is missing, check that `cache/layer` is present on the node and the
+container has the mounts `/opt/ds41-layer` and
+`/usr/local/lib/python3.14/dist-packages/ds41layer.pth`, and that the arm has
+`DS41_ADMIT=1`/`DS41_TRIM=1` in `container.environment`. The layer is not staged
+automatically: copy `layer/` to `cache/layer` before the first start (and again
+when the recipe changes). A `.pth` import error prints a Python site warning
+and the layer does not arm; the container still serves, so read the startup log
+rather than `/health` alone. The layer is fail-open by design; a start without
+the layer lines is not the qualified posture. The worker containers' PID 1
+arms the trim too; only the head builds the API app and logs admission armed.
+
+If `admission armed via wrapper` appears, that is expected: the reference's
+`sagemaker_standards_bootstrap` has already built the middleware stack, so the
+layer wraps the ASGI app instead of adding middleware. Requests pass through
+the wrapper.
+
 ## Guard kills on load
 
-The 2 GiB steady guard acts on host-available memory. A memory-pressure kill is
-usually the tokenizer or the API server, not the KV pool. The five 1M request
-wave showed that more than one renderer tokenizer worker can push memory past
-the guard while the requests are being tokenized; the layer therefore uses one
-worker. If a guard kills a rank, check the node's memguard journal for the
-threshold and the time, stop the deployment, and restart with the same profile.
-Lowering the KV pool is not the lever for the margin (the same measurement at
-two pool sizes); the guard line is about host memory.
+The **1 GiB steady guard** acts on host-available memory, with a **2 GiB warning
+line**; the startup guard is 3 GiB. A memory-pressure kill is usually the
+tokenizer or the API server, not the KV pool. The old 2 GiB steady guard was
+too high for a normal four-request burst and killed the lane at 1,996 MiB
+(1.95 GiB) available, 52 MiB under the line; 2.1.0 re-based it to 1 GiB and
+restored the 1.x admission, trim and valve. If a rank is killed:
+
+1. Read the node's memguard journal for the threshold and time. A kill reads
+   `killing ds41-flash-tp3 during steady: MemAvailable ... below ...`; a
+   warning is logged only and does not kill.
+2. Read the container log for `[ds41layer]` trim/hold lines and the valve log
+   on the head. If a trim returned little and no valve drop was logged, the
+   margin is held by process memory rather than clean cache. Available memory
+   and true headroom are different readings: the guard acts on available
+   memory, the valve on true headroom; the validation's available-memory trough
+   was about 2.3 GiB while true headroom dipped to about 0.7 GiB and the valve
+   recovered about 1.3 GiB.
+3. Check the head/worker headroom and whether a four-request or larger burst
+   was in flight. Restart with the same profile; do not lower the KV pool for
+   a host-memory margin (the same measurement at two pool sizes), and do not
+   raise the guard beyond the memory layer's protection without a new measurement.
+4. The guard is per-node and independent; a guard stop on any node makes the
+   rank exit and `/health` fail. `cluster start` reinstalls the guards.
 
 ## A request never answers or is cut short
 
 - A 1M prompt needs a `max_tokens` large enough for the model's reasoning plus
   the answer; 32 tokens often ends inside the thinking block. The answer may be
   in `reasoning` rather than `content` when thinking is on.
+- A request that arrives when MemAvailable is below the admission floor (1,500
+  MiB, between the 1 GiB kill and the 2 GiB warning lines) is held in the event
+  loop, not refused; it proceeds when the floor is reached or after 180 s. The
+  layer logs `held a request ... ms` (throttled). `/health` and `/metrics`
+  answer during the hold. A very long hold is a signal that the node is under
+  memory pressure; see the guard section.
 - `/health` can answer while a rank is dead after a guard stop; check
   `docker inspect` and the engine log.
 - A prompt over 1,048,576 tokens fails at admission; the concurrency test uses
   five full-1M requests and sixteen ~335K requests, not sixteen full-1M ones.
 - A failed start may leave some ranks running; stop with the profile and start
   again rather than launching a second engine.
+
+## Valve not dropping / reclaim failures
+
+The head valve logs its start line and any drop to the user journal and its own
+log. Check `systemctl --user is-active mem-floor-valve.service` as the serving
+user and read the valve log. A `RECLAIM FAILED` line means
+`/usr/local/sbin/vm-drop-caches` is missing, not executable, or not allowed
+under `sudo -n`; test it by hand. A drop that recovers less than the valve's
+minimum doubles the wait, up to the maximum gap; it does not drop on every
+poll. The valve is a cache helper: if the true-headroom margin is held by
+process memory, the drop cannot recover it and the layer/admission/guard ladder
+is what protects the lane.
 
 ## Image build
 
@@ -85,8 +143,11 @@ setup guide carries the build prerequisites and current disk requirement.
 
 ## Old 1.x files
 
-If a command mentions `start-tp3-fork.sh`, `config/cluster.env` or
-`ds41-flash-tp3-up`, it belongs to the 1.x b12x path. The 2.0.0 deployment uses
+If a command mentions `start-tp3-fork.sh`, `cluster.env` or
+`ds41-flash-tp3-up`, it belongs to the 1.x b12x path. The 2.1.x deployment uses
 `bin/spark` and `config/serving-reference-1m-4k.local.json`. Running the old
 launcher beside the reference stack is a second engine on the same GPUs; use
-one stack at a time.
+one stack at a time. The restored `tools/mem-floor-valve.sh`,
+`tools/vm-drop-caches`, `tools/mem-floor-valve.service` and
+`tools/test-mem-floor-valve.sh` are current 2.1.0 files, not the archived 1.x
+helpers.

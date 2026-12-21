@@ -1,5 +1,37 @@
 # Changelog — ds41-flash-tp3
 
+Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
+`cluster.env`, old helper tools); those files are archived at **v1.26.0**
+and in the repository history, not in the current tree.
+
+- **2026-12 (v2.1.0 — memory fix on standard Spark: guard re-base, restored
+  1.x memory layer and valve; 1.x files pruned)** — the reference stack stays
+  on the stock 4 KiB kernel (`7.0.0-1027-nvidia`) and driver, with no kernel,
+  driver, swap, THP or MOK change. The reference memguard moves from 3 GiB
+  startup / 2 GiB steady to **3 GiB startup / 1 GiB steady with a 2 GiB
+  warning line**: the old 2 GiB steady line had killed the lane under a
+  four-request burst. The 1.x memory engineering is restored: a small `.pth`
+  site hook (`layer/`) runs PID-1-only front-door admission (`DS41_ADMIT=1`,
+  1,500 MiB floor, never refuses; `/health` and `/metrics` pass) and the
+  API-server `malloc_trim` (`DS41_TRIM=1`, idle 30 s, forced every 120 s at
+  ≤2 running), and the 1.x head page-cache valve (`tools/mem-floor-valve.sh`,
+  `tools/vm-drop-caches`, user unit, 1,000 MiB true-headroom floor) is back.
+  No source patch is added to the reference. The memory-layer validation
+  re-ran the official suite (103/0/31), live protocol, V1 14/14, V2/V3, NaN,
+  a four-request ~200K-token burst (4/4), 5×1M (5/5), 16×335K (16/16) and the
+  paired price card; the available-memory trough was about 2.3 GiB, true
+  headroom dipped to about 0.7 GiB where the valve recovered about 1.3 GiB,
+  six forced trims returned about half a gigabyte in total, one valve drop was
+  logged, and no guard warning, kill or OOM occurred. The 2 GiB warning line
+  and 1,500 MiB admission floor were not reached; the four-request burst tests
+  request shape, not the old low point. The register drops from 93 to 29 files: unused
+  1.x b12x files (`launch/`, `patches/`, `cluster.env`, old tools and
+  the 1017 delta manifest) are removed and archived at **v1.26.0**; the valve
+  files are restored because they are used, and `layer/` is new. The
+  documented start command drops `--unqualified-shape`: the overlay removes
+  the benchmark requirement, the flag is accepted but not needed, and the
+  start reports config drift rather than refusing.
+
 - **2026-12 (v2.0.0 — raw vLLM 0.35 reference, full 1M shape on the 4 KiB
   kernel, one renderer tokenizer thread)** — the serving stack moves from the
   b12x fork to the raw upstream vLLM 0.35 reference (`spark-ds41f:1214`,
@@ -16,9 +48,10 @@
   simultaneous 1M requests and sixteen ~335K requests all completed, and the
   head's worst available memory stayed near 2.1 GiB. The reference test suite
   reported 103 passed, 0 failed and 31 declared deselects. The 1.x b12x
-  launcher, kits, `config/cluster.env` and helper tools remain in the tree as
-  history; 2.0.0 adds the reference layer configs and new documentation and
-  does not use those 1.x components. This is a major version: the image,
+  launcher, kits, `cluster.env` and helper tools were retained in the
+  2.0.0 tree (93 files) and are archived at v1.26.0; 2.1.0 removes them. 2.0.0
+  added the reference layer configs and new documentation and does not use
+  those 1.x components. This is a major version: the image,
   build route and memory controls changed, while the weights and the external
   API surface (port 8600, `main`) are carried forward.
 
@@ -342,7 +375,7 @@
   force and the condition it holds under; the start line states the
   setting. The desk test covers the decision and, with its clock
   replaced, the loop (FIXLOG 37). The same release trues two notes to new
-  receipts: the attention-compute comment in `config/cluster.env` no
+  receipts: the attention-compute comment in `cluster.env` no
   longer credits the setting with a prose gain that was not reproduced on
   a k=3 posture, or a counting gain that was not re-measured (FIXLOG 38),
   and the adaptive-verifier note carries its k=3 reading — about a tenth

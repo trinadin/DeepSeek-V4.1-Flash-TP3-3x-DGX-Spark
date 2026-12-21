@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mem-floor-valve.sh — keep a node's margin above its reserve by dropping clean
-# file cache once it has built up. "The host memory floor" in the README
+# file cache once it has built up. the memory section in `docs/ARCHITECTURE.md`
 # describes the state this tool is for.
 #
 # THE STATE IT FIXES
@@ -151,7 +151,7 @@ must_log() {
 }
 
 # The one privileged act. The helper is a fixed root-owned script, and sudoers
-# grants exactly that path without a password (see the README).
+# grants exactly that path without a password (see `docs/CONFIGURATION.md`).
 valve_reclaim() {
   if [ "$(id -u)" -eq 0 ]; then "$RECLAIM"; else sudo -n "$RECLAIM"; fi
 }

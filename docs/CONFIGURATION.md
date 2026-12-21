@@ -1,19 +1,26 @@
 # Configuration
 
-Three layer files are copied into the reference checkout's `config/` directory:
+The recipe contributes three config files, a memory layer and a host valve:
 
 | file | role |
 |---|---|
 | `config/nodes.json` | the three-node site map: SSH user, management names/addresses, management interfaces, RoCE HCAs and link subnets |
 | `config/site.json` | the default shape (`tp3-triangle`) and the site-wide fan-control switch |
 | `config/serving-reference-1m-4k.local.json` | the serving layer; extends the reference's `config/cluster.json` and `tp3-triangle` |
+| `layer/` | `.pth` site hook for front-door admission and API-server trim (mounted into the container) |
+| `tools/mem-floor-valve.sh`, `tools/vm-drop-caches`, `tools/mem-floor-valve.service` | the head page-cache valve and its root helper |
 
-The reference reads these by name. `bin/spark` commands that act on the site
-take the profile explicitly before the subcommand:
+The reference reads the configs by name. `bin/spark` commands that act on the
+site take the profile explicitly before the subcommand:
 
 ```sh
 bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster start --apply ...
 ```
+
+Copy `layer/` to the reference checkout's git-ignored `cache/layer` before
+starting; the arm mounts it at `/opt/ds41-layer` and
+`/usr/local/lib/python3.14/dist-packages/ds41layer.pth`. See
+[`../layer/README.md`](../layer/README.md) for the layer switches.
 
 ## Site map (`nodes.json`)
 
@@ -70,12 +77,15 @@ fields listed below.
 | `sizing.max_num_batched_tokens` | 6144 | batch step for prefill/decode balance |
 | `sizing.kv_cache_memory_bytes` | 5268045824 | KV budget; the engine reports 5,485,052 tokens |
 | `sizing.prefix_cache_retention_interval` | 512 | retained prompt-cache prefix |
-| `host.memguard_gib` | 2 | steady guard on each node |
+| `host.memguard_gib` | **1** | steady kill line on each node |
+| `host.memguard_warn_gib` | **2** | steady warning line; reports only, never kills |
 | `host.startup_memguard_gib` | 3 | startup guard on each node |
 | `host.kernel.release` | `7.0.0-1027-nvidia` | validated stock 4 KiB kernel |
 | `host.kernel.page_size` | 4096 | page size |
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
+| `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1500`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=120`, `DS41_TRIM_FORCE_MAX_RUNNING=2`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -96,8 +106,9 @@ change:
 - `--speculative-config` — DSpark k=5 adaptive verification.
 - `--renderer-num-workers 1` — the tokenizer thread setting. Raising it lets
   tokenization run in parallel but raises the memory peak on concurrent 1M
-  requests; the 2 GiB steady guard was not sufficient with more than one worker
-  on the five-request test.
+  requests; the earlier multi-worker tests exceeded the old 2 GiB steady guard
+  on the five-request wave. One worker keeps the peak bounded and the decode
+  and prefill throughput at reference parity.
 - `--limit-mm-per-prompt {"image":67}` and `--mm-processor-cache-gb 0` — the
   reference's multimodal fields. Text validation does not exercise vision.
 - `--override-generation-config {"temperature":1.0,"top_p":1.0}` — the default
@@ -127,15 +138,65 @@ page size. Do not edit the recorded release to silence the warning unless the
 new kernel has been checked on all three nodes; a uniform 64 KiB node is a
 warning on this check, not a hard refusal, but it is not the validated path.
 
-The two guard values are host-available memory floors enforced by the
-reference's per-node memguard units. The steady 2 GiB floor is the value that
-passed the five 1M and sixteen ~335K concurrency tests. The kernel, guards and
-KV budget are independent controls: lowering the KV pool does not raise the
-memory margin.
+The guard values are host-available memory floors enforced by the reference's
+per-node memguard units. The startup guard is 3 GiB because the full 4 KiB
+shape's startup peak sits below 4 GiB; the steady guard is **1 GiB** with a
+**2 GiB warning line**. The old 2 GiB steady line killed the lane under a
+normal four-request burst; the 1 GiB line is below that event and close to the
+1.x true-headroom tolerance, while the warning line restores an early signal
+without a kill. The validation's `MemAvailable` trough was about 2.3 GiB,
+above the warning line; true headroom dipped to about 0.7 GiB and the valve
+recovered about 1.3 GiB. The warning line and 1,500 MiB admission floor were
+not reached.
+
+The kernel, guards, warning line and memory layer are independent controls:
+lowering the KV pool does not raise the memory margin. The reference's 64 KiB
+kernel + memory-saver path has more headroom but needs a different kernel,
+driver, swap, THP and MOK setup; it is not used because this recipe stays on
+standard Spark.
+
+## Memory layer
+
+The arm sets the layer switches explicitly, and the layer carries matching
+defaults. In short:
+
+- `DS41_ADMIT=1`, floor `1500 MiB`, max wait 180 s, poll 250 ms. The floor sits
+  above the 1 GiB kill line and below the 2 GiB warning line. The hold uses
+  `asyncio.sleep` in the event loop; `/health`, `/metrics` and the model list
+  are never held; a request is never refused. The 2.0.0 low of 1.95 GiB was
+  above this floor, so it is a last-resort pause, not a brake on that burst.
+- `DS41_TRIM=1`, idle after 30 s (3 × 10 s polls), forced every 120 s while at
+  most 2 requests run. It is a no-op on allocators without `malloc_trim`.
+- The layer runs in PID 1 of each container: admission takes effect where the
+  API app is built (the head's API server); the trim also arms in the worker
+  containers' PID 1, where it has no request metric and falls back to idle.
+  It is fail-open and adds no source patch. `layer/README.md` lists every
+  switch, the mount paths and the unit test.
+
+## Page-cache valve
+
+The valve is a head user unit, independent of the reference's guard units. It
+reads true headroom (Normal-zone free pages minus the kernel reserve) every
+10 s and, below `FLOOR_MIB=1000`, asks `/usr/local/sbin/vm-drop-caches` to drop
+clean file cache and reclaimable slab. It never touches process memory, and a
+drop that recovers little backs off rather than repeating every poll. Its desk
+test is `tools/test-mem-floor-valve.sh` (188 checks). Install it as the serving
+user on the node that runs the API server, with lingering enabled; the
+quickstart has the commands. Add a drop-in rather than editing the installed
+unit:
+
+```ini
+[Service]
+Environment=FLOOR_MIB=1000
+```
+
+The valve is the only host-side addition beyond the reference's own memguard
+units. It needs the user to run `/usr/local/sbin/vm-drop-caches` under
+`sudo -n`; if that fails, the valve logs `RECLAIM FAILED` and keeps polling.
 
 ## One variable at a time
 
-The validation in [`VALIDATION.md`](VALIDATION.md) changed one new variable per
-step (full shape, then guards, then tokenizer threads). Keep a change to one of
-these when re-testing; changing the shape, the guard and the tokenizer settings
-together makes a failure ambiguous.
+The validation changed one new variable per step (full shape, then guards,
+then tokenizer threads, then the memory layer and guard re-base). Keep a
+change to one of these when re-testing; changing the shape, the guard and the
+tokenizer settings together makes a failure ambiguous.

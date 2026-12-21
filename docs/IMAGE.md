@@ -31,7 +31,7 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster syn
 `build image --apply` runs the native build on the head; `cluster sync
 --apply` distributes the resulting image and checkout to the two workers. The
 image is named `spark-ds41f:1214`. It is **not** published to a registry;
-there is no pullable digest for 2.0.0. A node's `docker image inspect` ID
+there is no pullable digest for 2.1.0. A node's `docker image inspect` ID
 therefore depends on the node's Docker store: the image IDs can differ between
 nodes even when the content is identical.
 
@@ -68,7 +68,8 @@ use. Once the image content is on all three nodes, later starts reuse it.
 
 The 1.x path used `eugr/spark-vllm-b12x:nightly-20261015`, a public b12x image
 built on an earlier vLLM development lineage. It remains referenced by the
-historical `config/cluster.env` and `launch/` files but is not used by 2.0.0.
-The two image lineages are not interchangeable: the 2.0.0 reference stack has
+archived v1.26.0 `cluster.env` and `launch/` files; those files are not
+in the 2.1.x tree. The image is not used by 2.1.x.
+The two image lineages are not interchangeable: the 2.1.0 reference stack has
 its own DSpark adaptive verification, TileLang kernels, memory guards and
 launch schema.

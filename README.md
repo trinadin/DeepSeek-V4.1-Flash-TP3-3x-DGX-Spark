@@ -12,47 +12,63 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v2.0.0.** The engine is the raw upstream vLLM 0.35
+**This README describes v2.1.0.** The engine is the raw upstream vLLM 0.35
 reference (`spark-ds41f:1214`, built from the pinned
 [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f) commit below),
-not the b12x fork used by 1.x. The serving layer keeps the same
-MoonMath 1214 uncensored checkpoint as 1.26.0 and runs it at the full
-1,048,576-token / 16-sequence / 5.27 GB-KV shape on the stock 4 KiB kernel,
-with 3 GiB startup and 2 GiB steady memory guards on every node, DSpark k=5
-adaptive, and one renderer tokenizer thread.
+not the b12x fork used by 1.x. The serving layer keeps the same MoonMath 1214
+uncensored checkpoint as 1.26.0 and runs it at the full
+1,048,576-token / 16-sequence / 5.27 GB-KV shape on the stock 4 KiB kernel.
+Memory control is the reference's per-node memguard at **3 GiB startup / 1 GiB
+steady with a 2 GiB warning line**, plus a small in-container memory layer
+(front-door admission and an API-server trim) and a host page-cache valve;
+DSpark k=5 adaptive and one renderer tokenizer thread are unchanged.
 
 The recipe is a **configuration layer** on the reference project, not a fork:
 the reference builds and supervises the image and containers; this folder adds
-the lane shape, model, port, aliases and the validation record. It ran a full
-capability, long-context, concurrency and price battery on three DGX Sparks; the
-headline is roughly **70 tok/s single-stream, 225 tok/s at four streams, and
-400 tok/s at eight streams** (thinking off), about **1.5× / 2.2× / 3.4×** the
-previous 1.x b12x posture, with quality parity and about 2.1 GiB of headroom
-left at the worst point of the validation.
+the lane shape, model, port, aliases, memory layer, valve and validation
+record. It ran a full capability, long-context, concurrency and price battery
+on three DGX Sparks; the headline is roughly **70 tok/s single-stream, 225
+tok/s at four streams, and 400 tok/s at eight streams** (thinking off), about
+**1.5× / 2.2× / 3.4×** the previous 1.x b12x posture, with quality parity and
+about **2.3 GiB of available memory left at the worst point** of the
+memory-layer validation; true headroom dipped to about 0.7 GiB, where the
+valve recovered about 1.3 GiB of clean cache.
 
-## What 2.0.0 changes
+The layer stays on **standard Spark**: stock 4 KiB kernel, stock driver, no
+kernel-profile, driver, swap, THP or MOK change. The reference's own stronger
+memory option is its 64 KiB kernel + memory-saver path; that is host surgery
+and is not used here.
 
-- **Engine.** The b12x fork and its source-overlay kits are replaced by the raw
-  reference stack: canonical upstream vLLM **0.35**, pinned at
-  `f07ca06331e1` with 24 thin seam patches, plus the reference's TileLang
-  kernels, DSpark implementation and memory guards.
-- **Shape.** Full 1,048,576 context and 16 sequences on the 4 KiB kernel,
-  `--max-num-batched-tokens 6144`, `--kv-cache-memory-bytes 5268045824`
-  (5,485,052 KV tokens, 5.23× at 1M), DSpark **k=5 adaptive**, and
-  `--renderer-num-workers 1`. The reference's 64 KiB + memory-saver path is not
-  used.
-- **Lane surface.** Container `ds41-flash-tp3`, port `8600`, aliases
-  `uncensored`, `main`, `deepseek-v4.1-flash`.
-- **Simpler build.** No admission middleware, idle-trim thread, tokenizer-escape
-  kit or patched launcher is layered on top. Memory control is the reference's
-  Linux memguard at 3 GiB startup / 2 GiB steady.
-- **Unchanged.** The MoonMath 1214 checkpoint, its 1214 delta manifest and
-  `tools/splice-delta.py`; the 1M context target; the same model weights.
+## What 2.1.0 changes
 
-The 1.x b12x launcher, kits, `config/cluster.env` and old helper tools stay in
-the tree as history; 2.0.0 does not use them. Their references to `docs/`
-pages or fix-log numbers point at the 1.26.0 versions in the repository
-history; the 2.0.0 pages in this tree describe the reference stack.
+- **Guard re-base.** The reference memguard moves from 3 GiB startup / 2 GiB
+  steady to **3 GiB startup / 1 GiB steady with a 2 GiB warning line**. The old
+  2 GiB steady line killed the lane under a four-request burst; the 1 GiB line
+  is below that event and close to the 1.x true-headroom tolerance, and the
+  warning line restores the early signal without a kill.
+- **Memory layer restored.** The 1.x front-door admission and API-server trim
+  are back as one small `.pth` site hook (`layer/`), loaded only by the API
+  server process. Admission holds a new generation request below its floor
+  (1,500 MiB) and never refuses; `/health` and `/metrics` pass. Trim returns
+  glibc-freed pages on idle and at a bounded interval beside traffic. Both are
+  fail-open and add no source patch to the reference.
+- **Page-cache valve restored.** The 1.x head page-cache valve
+  (`tools/mem-floor-valve.sh`, `tools/vm-drop-caches`, user unit) is back: it
+  drops clean cache only when true headroom is low, never process memory and
+  never the engine.
+- **Prune.** Unused 1.x b12x files are removed from the current tree; the 1.x
+  stack remains archived at **v1.26.0**. The tree drops from 93 files to 29,
+  including the restored valve and the new layer.
+- **Unchanged.** The reference image, engine, model, 1M/16-sequence/5.27 GB-KV
+  shape, one renderer tokenizer thread, container `ds41-flash-tp3`, port 8600
+  and aliases `uncensored`, `main`, `deepseek-v4.1-flash`. No kernel, driver,
+  swap, THP or MOK change.
+
+The 2.0.0 move was the engine change: the b12x fork and its source-overlay kits
+were replaced by the raw reference stack (canonical vLLM **0.35**, pinned at
+`f07ca06331e1` with 24 thin seam patches, plus the reference's TileLang
+kernels, DSpark implementation and memory guards). It was about 1.5× / 2.2× /
+3.4× faster than the b12x release at 1 / 4 / 8 streams.
 
 ## Requirements
 
@@ -64,7 +80,9 @@ history; the 2.0.0 pages in this tree describe the reference stack.
   node, is a warning on this check rather than a hard refusal, but it is not
   the validated posture.
 - About 480 GiB of free disk per node, Docker with the NVIDIA runtime, and
-  passwordless SSH and `sudo` from the head node.
+  passwordless SSH and `sudo` from the head node. The valve runs as the serving
+  user on the head and needs the user to be able to run
+  `/usr/local/sbin/vm-drop-caches` without a prompt.
 - The full MoonMath 1214 checkpoint at
   `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on **every**
   node (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md#model)).
@@ -84,10 +102,24 @@ git clone https://github.com/christopherowen/spark-ds41f.git
 cd spark-ds41f
 git checkout cba3ceef871fff45c754eecf157fbbf11ce24943
 
-# Stage the recipe layer over the reference's git-ignored site files.
+# Stage the recipe layer over the reference's git-ignored site files and cache.
 cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
 cp /path/to/ds41-flash-tp3-3x-spark/config/site.json config/site.json
 cp /path/to/ds41-flash-tp3-3x-spark/config/serving-reference-1m-4k.local.json config/
+mkdir -p cache
+cp -R /path/to/ds41-flash-tp3-3x-spark/layer cache/layer
+
+# Head: install the page-cache valve (user unit; standard host, no kernel change).
+sudo install -o root -g root -m 0755 /path/to/ds41-flash-tp3-3x-spark/tools/vm-drop-caches \
+  /usr/local/sbin/vm-drop-caches
+mkdir -p ~/.local/lib/ds41 ~/.config/systemd/user
+install -m 0755 /path/to/ds41-flash-tp3-3x-spark/tools/mem-floor-valve.sh \
+  ~/.local/lib/ds41/mem-floor-valve.sh
+install -m 0644 /path/to/ds41-flash-tp3-3x-spark/tools/mem-floor-valve.service \
+  ~/.config/systemd/user/mem-floor-valve.service
+sudo loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now mem-floor-valve.service
 
 # Build the image on the head, then give every node the same image and checkout.
 bin/spark build prepare
@@ -95,12 +127,16 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json build image
 bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster sync --apply
 
 # The overlay removes the reference shape's benchmark requirement, so the start
-# reports a qualified-config-drift warning rather than refusing. --unqualified-shape
-# is accepted and harmless but is not required for this layer. --replace replaces
-# only this profile's container.
+# reports a qualified-config-drift warning rather than refusing. --replace
+# replaces only this profile's container.
 bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
-  cluster start --apply --unqualified-shape --change-shape --replace
+  cluster start --apply --change-shape --replace
 ```
+
+The layer is mounted from `cache/layer` into the container; the arm points at
+it explicitly, so there is no package install step. If the head does not
+already allow `sudo -n /usr/local/sbin/vm-drop-caches`, add that one helper to
+the user's sudoers; the valve logs a `RECLAIM FAILED` line if it cannot run.
 
 Verify the endpoint:
 
@@ -108,13 +144,16 @@ Verify the endpoint:
 curl -s http://spark-head:8600/health
 curl -s http://spark-head:8600/v1/models
 curl -s http://spark-head:8600/metrics | grep -E 'kv_cache_size_tokens|kv_cache_max_concurrency'
+docker logs --tail 200 ds41-flash-tp3 | grep '\[ds41layer\]'
 ```
 
 `/v1/models` lists `uncensored`, `main` and `deepseek-v4.1-flash`. The
 `kv_cache_size_tokens` label should read **5,485,052** and the concurrency
-label about **5.23**. In this validation's warm-cache start, the `cluster
-start` log recorded `API ready` at about 84 s and the `/v1/models` check passed
-at about 127 s. A cold first start compiles kernels into the JIT cache and can
+label about **5.23**. The `[ds41layer]` lines should show the trim and
+admission arms; the `cluster start` log shows per-node `startup ... 3 GiB`,
+`steady ... 1 GiB` and the `warn line 2 GiB`. In the memory-layer validation, a
+warm-cache start reached `API ready` in about 80 s and `/v1/models` in
+about two minutes. A cold first start compiles kernels into the JIT cache and can
 take much longer; the reference warns up to about 45 minutes. Later starts
 reuse the cache. The engine log carries Uvicorn's `Application startup
 complete.` line and then request logs; `API ready` belongs to the `cluster
@@ -134,19 +173,24 @@ start` log.
 | KV | 5,268,045,824 bytes; 5,485,052 tokens at 1M (5.23×) |
 | decode | DSpark k=5 adaptive; `--max-num-batched-tokens 6144` |
 | tokenizer | `--renderer-num-workers 1` |
-| kernel / guards | `7.0.0-1027-nvidia`, 4096-byte pages; 3 GiB startup / 2 GiB steady memguard |
+| kernel / guards | `7.0.0-1027-nvidia`, 4096-byte pages; 3 GiB startup / 1 GiB steady memguard, 2 GiB warning line |
+| memory layer | `.pth` site hook from `cache/layer`: `DS41_ADMIT=1` (floor 1,500 MiB), `DS41_TRIM=1`; PID 1 only (admission on the API server, trim also in worker PID 1) |
+| page-cache valve | head user unit, 1,000 MiB true-headroom floor, root helper `/usr/local/sbin/vm-drop-caches` |
 
 The full field-by-field layer is in
 [`config/serving-reference-1m-4k.local.json`](config/serving-reference-1m-4k.local.json);
-the reasoning is in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
+the reasoning is in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) and
+[`docs/DECISIONS.md`](docs/DECISIONS.md), and the memory-layer details are in
+[`layer/README.md`](layer/README.md).
 
 ## Measured
 
 A paired direct-loopback comparison on three DGX Sparks, thinking off, 200
 output tokens per stream, three repetitions per cell. The previous-release
 column is the 1.26.0 b12x posture re-measured in the paired baseline window;
-the new arm was measured in the 2.0.0 validation run. The comparison is
-paired, not two unrelated runs:
+the reference arm was measured in the same paired window; the new arm was
+measured in the validation runs. The comparison is paired, not two unrelated
+runs:
 
 | cell | this release | previous b12x posture (paired baseline) | ratio |
 |---|---:|---:|---:|
@@ -154,21 +198,30 @@ paired, not two unrelated runs:
 | 4 streams | ~225 tok/s | ~100 tok/s | ~2.2× |
 | 8 streams | ~400 tok/s | ~116 tok/s | ~3.4× |
 
-The layer tracked the reference release's own decode measurements within a
-few tenths of a percent. Concurrent long-context checks passed: five simultaneous
-full-1M requests (5/5) and sixteen simultaneous ~335K requests (16/16), with
-all needles found. The head's available memory never fell below roughly
-**2.1 GiB**; the phase readings stayed between about 3.3 and 4.0 GiB. Quality
-was unchanged: 14/14 capability checks, no refusal or empty-response
-regression, three 1M-token haystack needles found, MMLU-285 285/285 against the
-clean baseline (parity), NaN and determinism gates clean, and the reference
-release test suite at **103 passed, 0 failed, 31 declared deselects** (28
-upstream-declared + 3 recipe-declared).
+The memory-layer validation re-ran the same pair card and tracked the reference
+within a few tenths of a percent (c8 about 1.00×; c4 about 1.00×; c1 about
+1.00×), so the layer does not cost decode throughput. Concurrent long-context
+checks passed: a four-request burst of ~200K-token prompts (4/4), five
+simultaneous full-1M requests (5/5) and sixteen simultaneous ~335K requests
+(16/16), with every needle found. The head's **available memory** (MemAvailable)
+never fell below about **2.3 GiB** in the memory-layer run; phase readings
+stayed between about 3.6 and 3.9 GiB available. Six forced API-server trims
+returned about half a gigabyte in total while the engine served; at about
+0.7 GiB of **true headroom** (Normal free minus reserve) the page-cache valve
+dropped clean cache and recovered about 1.3 GiB. The 2 GiB warning line and
+the 1,500 MiB admission floor were not reached in this run.
+Quality was unchanged: 14/14 capability checks, no refusal or empty-response
+regression, MMLU-285 285/285 against the clean baseline (parity), NaN and
+determinism gates clean, and the reference release test suite at **103 passed,
+0 failed, 31 declared deselects** (28 upstream-declared + 3 recipe-declared).
+The memory-layer validation re-ran the official suite, live protocol, V1/V2/V3,
+NaN, the burst, both concurrency waves and the price cells; V4 sequential
+needles, determinism and MMLU were established on the same image, model and
+engine arguments in the reference adoption run and are carried by that record.
 
-Numbers are approximate, come from a paired comparison (one validation run and
-one paired baseline window), and are not a multi-seed guarantee. See
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and
-[`docs/VALIDATION.md`](docs/VALIDATION.md) for the full method and gate list.
+Numbers are approximate, come from a paired comparison and one validation run,
+and are not a multi-seed guarantee. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)
+and [`docs/VALIDATION.md`](docs/VALIDATION.md) for the full method and gate list.
 
 ## Operations
 
@@ -181,10 +234,10 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster sto
 
 # start again
 bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
-  cluster start --apply --unqualified-shape --change-shape --replace
+  cluster start --apply --change-shape --replace
 
 # logs and engine state
-docker logs --tail 160 ds41-flash-tp3
+docker logs --tail 200 ds41-flash-tp3
 docker inspect -f '{{.State.Running}}' ds41-flash-tp3
 ```
 
@@ -192,72 +245,69 @@ The reference `cluster start` installs the per-node memory guards and waits for
 API/JIT readiness. There is no automatic restore daemon in this recipe: a node
 reboot or a memguard stop leaves the lane down until `cluster start` is run
 again. `cluster stop` stops the engine and the guards; `--replace` is safe to
-use on a repeat start. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for
-troubleshooting, image rebuilds and rollback.
+use on a repeat start. The valve is a separate user unit; it survives engine
+restarts and is not stopped by `cluster stop`. See
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md) for troubleshooting, image rebuilds
+and rollback.
 
 ## Known limits
 
 - The image is built locally; the reference does not publish a registry image.
 - The layer is config drift from the reference's qualified `tp3-triangle`
-  profile and prints a qualified-config-drift warning at start. The start's
-  `--unqualified-shape` option is accepted and harmless here, but the overlay
-  removes the shape's benchmark requirement, so it is not what makes the start
-  pass.
-- One 1M/16-sequence shape on three nodes only; the reference's 64 KiB
-  memory-saver path is not used.
+  profile and prints a qualified-config-drift warning at start. The reference's
+  `--unqualified-shape` option is accepted but not needed here (the overlay
+  removes the shape's benchmark requirement); the quickstart omits it.
+- The 4 KiB full shape is not the reference's own qualified combination: the
+  reference runs the 1M triangle on its 64 KiB + memory-saver path, and its
+  4 KiB profile uses a smaller context and sequence count. The 4 KiB path here
+  is the stock-Spark choice; the 64 KiB path is the reference's stronger
+  alternative, not used because it requires host surgery.
+- The memory layer's admission hold and the 2 GiB warning line were armed but
+  not reached under the published load (available memory stayed above both).
+  They are a safety net between the 1 GiB kill and the 2 GiB warning; the
+  measured work was the 1 GiB kill re-base, six trims and the valve. The
+  four-request ~200K burst tests request shape, not the old low point; its
+  available-memory trough was about 2.9 GiB. The lowest available reading was
+  about 2.3 GiB in the five-1M wave, above the old 2 GiB line.
+- One renderer tokenizer worker: raising it can raise the tokenizer memory
+  peak on the five-request wave; the published validation covers one worker.
 - Validation is text-only. The reference config carries its multimodal fields
   (`--limit-mm-per-prompt`), but this recipe's published gates do not re-test
   vision.
 - The 1214 MoonMath checkpoint is a community abliterated build; see
   [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) for its status and for the
   single-run caveat.
-- The 1.x b12x stack remains in the tree as history for comparison and
-  rollback; do not mix its image, launcher and `config/cluster.env` into the
-  2.0.0 run.
+- The 1.x b12x stack is archived at **v1.26.0**, not in this tree; do not mix
+  its image, launcher and `cluster.env` into the 2.1.x run. The restored
+  valve files are current 2.1.0 tools, not the archived b12x helpers.
 
 See [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) for the complete list.
 
 ## Documentation
 
-| document | contents |
-|---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | stack, reference pin, shape, memory guards, weights |
-| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | every layer field and how to edit the site maps |
-| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | price table, concurrency, headroom, method |
-| [`docs/VALIDATION.md`](docs/VALIDATION.md) | complete gate table and evidence |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | build, start, verify, stop, rollback |
-| [`docs/IMAGE.md`](docs/IMAGE.md) | upstream pins and image build provenance |
-| [`docs/API.md`](docs/API.md) | endpoint, models, chat and reasoning fields |
-| [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | common failures |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | why this stack and shape |
-| [`docs/FIXLOG.md`](docs/FIXLOG.md) | what changed in 2.0.0 |
-| [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) | limits and caveats |
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — the two pieces, shape,
+  memory layer, valve, lifecycle and 1.x history.
+- [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) — every layer field, the
+  guards, the memory layer and the valve.
+- [`docs/DECISIONS.md`](docs/DECISIONS.md) — why the reference stack, why 4 KiB,
+  why 1 GiB steady + 2 GiB warning, why the layer, why one worker, and what was
+  not used.
+- [`docs/VALIDATION.md`](docs/VALIDATION.md) — declared gates and results.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — price, long-context, concurrency
+  and headroom.
+- [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — build, start, stop, verify,
+  rollback and the valve.
+- [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) — guard kills, layer
+  logs, the valve and the old 1.x files.
+- [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) — limits and caveats.
+- [`docs/IMAGE.md`](docs/IMAGE.md) — image provenance and content identity.
+- [`docs/API.md`](docs/API.md) — endpoints, sampling, thinking and tools.
+- [`docs/FIXLOG.md`](docs/FIXLOG.md) — findings and traps.
+- [`layer/README.md`](layer/README.md) — memory layer, switches, mount and tests.
+- [`CHANGELOG.md`](CHANGELOG.md) — version history.
 
-## Weights
+## License
 
-The default checkpoint is
-[`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`](https://huggingface.co/MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored)
-(`436dfd65`): the 1214 architecture, tokenizer and quantisation, with 23 of 48
-shards changed from the upstream 1214 base. Place the full snapshot in
-`{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on each node.
-
-The 1214 base remains a drop-in alternative. The recipe ships
-`tools/splice-delta.py` and the 1214 delta manifest
-(`tools/abliterated-delta-moonmath-1214.json`, 108 candidate tensors, 92 in the
-changed shards) so an already-staged upstream base can be rebuilt into the
-MoonMath checkpoint without re-downloading all 48 shards. See
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#weights).
-
-## Credits and license
-
-- The reference engine, build and benchmark project is
-  [Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-  (Apache-2.0), at the commit pinned above, including the vLLM 0.35 base and
-  the 1214 release.
-- The model is the MoonMath community build of DeepSeek-V4.1-Flash-1214.
-- The previous 1.x recipe used the
-  [`eugr/spark-vllm-b12x`](https://hub.docker.com/r/eugr/spark-vllm-b12x) image
-  (built by [`eugr/spark-vllm-docker`](https://github.com/eugr/spark-vllm-docker))
-  and b12x kernels; 2.0.0 keeps that lineage only as comparison and history.
-- The recipe itself (layer config, docs and tools) is MIT-licensed; see
-  [`LICENSE`](LICENSE). Upstream components keep their own licenses.
+MIT. The reference and vLLM portions are Apache-2.0; the MoonMath 1214
+checkpoint carries its own model license. See [`LICENSE`](LICENSE) and
+[`docs/IMAGE.md`](docs/IMAGE.md).

@@ -1,39 +1,52 @@
 # Validation
 
-The 2.0.0 gate was declared before the run and graded from the run's records.
-The table lists every gate and its result. Numbers are rounded; the full price
-method is in [`BENCHMARKS.md`](BENCHMARKS.md).
+The 2.1.0 memory-layer gate was declared before the run and graded from the
+run's records. The reference adoption run established the engine-level gates on
+the same image, model and engine arguments; the memory-layer run re-ran the
+gates affected by the guard, layer and valve and carried the unchanged
+engine-level gates. The table lists every gate and its result. Numbers are
+rounded; the full price method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 
 ## Environment
 
 - Three DGX Spark GB10 nodes, tensor parallel 3, 200G RoCE triangle.
-- Kernel `7.0.0-1027-nvidia`, page size 4096, on all three nodes.
+- Kernel `7.0.0-1027-nvidia`, page size 4096, on all three nodes; driver
+  `580.196.07`; no memory saver and no MOK (standard Spark).
 - Reference `spark-ds41f:1214`, built from `christopherowen/spark-ds41f` at
   `cba3ceef871fff45c754eecf157fbbf11ce24943`; identical image content on all
   three nodes. Two image IDs appeared across the three nodes; image IDs can
   differ between Docker stores although the content matches.
 - Full MoonMath 1214 checkpoint on all three nodes.
+- Memory layer from `cache/layer` (admission + trim; PID 1 only, admission on the API server, trim also in worker PID 1);
+  head page-cache valve as a user unit.
 
 ## Gate results
 
 | area | gate | result |
 |---|---|---|
 | preflight | three-node content identity, reference checkout at the pin, model present, full MoonMath | pass |
-| start | start through the reference CLI; guards 3/2 armed | pass; warm-cache start: `API ready` ~84 s, `/v1/models` ~127 s |
+| boot | reference full start; guards 3/1 + warn 2 armed on all three; layer env, mounts and arm lines; valve active | pass; boot rc 0; `API ready` about 80 s; `/v1/models` about two minutes |
 | surface | container `ds41-flash-tp3`, port 8600; aliases `uncensored`, `main`, `deepseek-v4.1-flash`; max context 1,048,576; sampling defaults 1.0/1.0; renderer 1 | pass |
 | capacity | KV `kv_cache_size_tokens=5485052`, `kv_cache_max_concurrency≈5.23`; 16 sequences | pass |
 | official suite | reference `test_deepseek_v41.py`: 103 passed, 0 failed, 31 declared deselects (28 reference, 3 recipe) | pass |
 | live protocol | base tokenize/chat, mid-system behavior, numeric effort, reserved literal, sampling defaults | all checks true |
 | capability | 14/14 checks | pass |
 | regression | quality comparison and refusal/empty check | pass; refusal 0.0, empty 0.0 |
-| long context | three sequential ~1M needles | 3/3 found |
 | NaN | sampled NaN gate | pass |
-| knowledge | MMLU-285 clean and candidate | 285/285, 285/285; parity |
-| determinism | identical constrained outputs across three repeats; batch/sequential equivalence | pass |
+| four-request burst | four concurrent ~200K-token prompts, secret check | 4/4; MemAvailable trough ~2.9 GiB; no guard warning/kill; no OOM |
 | concurrency | five simultaneous full-1M requests; sixteen simultaneous ~335K requests | 5/5, 16/16 |
-| headroom | head `MemAvailable` recorder; guard state; post-test tail | trough ~2.1 GiB; no guard trip; no OOM; engine alive |
-| price | c1, c4, c8 paired cells, 3 reps, thinking off, 200 output tokens | ~70 / ~225 / ~400 tok/s; ~1.5× / ~2.2× / ~3.4× the previous b12x posture (paired baseline) |
+| memory | head `MemAvailable` recorder; guard journal; valve log; post-test tail | MemAvailable trough ~2.3 GiB; true headroom dipped to ~0.7 GiB and the valve recovered ~1.3 GiB; no guard warning or kill; no OOM; engine alive |
+| memory layer | admission armed; trim armed; trims; holds; valve | armed via wrapper; 6 forced trims, ~570 MiB total; admission held 0 requests; valve active and logged one drop at ~0.7 GiB true headroom |
+| price | c1, c4, c8 paired cells, 3 reps, thinking off, 200 output tokens | ~70 / ~225 / ~400 tok/s; ~1.5× / ~2.2× / ~3.4× the previous b12x posture; about 1.00× the reference arm |
 | close | after the run the layer remained serving; health 200; aliases; endpoint; engine alive | pass |
+
+**Carried engine-level gates.** The reference adoption run on the same image,
+model and engine arguments established: V4 sequential ~1M needles 3/3; V5 NaN
+(also re-run in the memory-layer run); V6 MMLU-285 285/285 parity; determinism
+x3; capability 14/14; quality compare PASS; the official suite 103/0/31. The
+memory-layer run re-ran the official suite, live protocol, capability, quality
+compare, NaN, the four-request burst, both concurrency waves and price; the
+other engine-level gates are unchanged by the memory layer and guard.
 
 ## What each gate means
 
@@ -55,38 +68,79 @@ method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 - **Regression comparison.** The candidate's capability battery and refusal/empty
   counts are compared with the clean baseline; a refusal or empty-response
   regression fails the gate.
+- **Four-request burst.** Four concurrent prompts of about 200K tokens — the
+  request shape of normal multi-request traffic — each carry a random secret;
+  every secret must be found and no request may fail. Its available-memory
+  trough was about 2.9 GiB. It tests the request shape, not the old low point:
+  the 2.0.0 incident's 1.95 GiB available was a low-memory event, and the
+  lowest memory-layer reading was about 2.3 GiB in the five-1M wave, above the old 2 GiB
+  line. The 1 GiB kill re-base is the direct threshold fix for that event;
+  the trim and valve are the measured memory work.
 - **Long context.** A random secret is embedded deep in a prompt of about
-  1.04M tokens and the model must return it. The needle budget must be high
-  enough for the model's default reasoning; 32 tokens truncates the answer
-  before it starts.
+  1.04M tokens (or ~335K for the concurrency wave) and the model must return
+  it. The needle budget must be high enough for the model's default reasoning;
+  32 tokens truncates the answer before it starts.
 - **Concurrency.** Five independent ~1M prompts and sixteen independent ~335K
   prompts are issued at once; every secret must be found. This test is what
   fixes the tokenizer thread count: with more than one renderer worker the
-  five-request wave exceeded the 2 GiB steady guard during tokenization.
-- **Headroom.** A silent process on the head records `MemAvailable` every
-  minute; the trough and the per-phase readings are reported. The guards act on
-  host available memory, so a low single reading is a real gate, not noise.
-- **Price.** The previous b12x posture, the reference arm and the 2.0.0 layer
-  are measured on the same prompt, budget, sampling and harness; the previous
+  five-request wave exceeded the old 2 GiB steady guard during tokenization.
+- **Available memory and true headroom.** A silent process on the head records
+  `MemAvailable` every 5 s; the trough and per-phase readings are reported.
+  The guard acts on available memory, so a low reading is a real gate. The
+  recorder trough was about 2.3 GiB; phase readings were about 3.9 GiB before
+  the tests and 3.6–3.8 GiB after the bursts and waves. The guard journal
+  showed no warning or kill; the post-test tail had no OOM. **True headroom**
+  (Normal free minus the kernel reserve) is a different quantity: the head
+  valve's file log shows ~0.7 GiB at the trip, a clean-cache drop, and about
+  2.0 GiB after recovery (~1.3 GiB returned). The 2.3 GiB recorder figure is
+  available memory; the valve was load-bearing at the true-headroom floor.
+- **Memory layer.** The container env must contain `DS41_ADMIT=1` and
+  `DS41_TRIM=1`; the mounts must be present; the API server log must contain
+  the admission and trim arm lines; the valve unit must be active on the head.
+  Trims are recorded with returned MiB and milliseconds; holds with the wait
+  and floor. In this run: six forced trims, about 570 MiB total, under 20 ms
+  each; admission armed via the ASGI wrapper and held no request (available
+  memory stayed above the 1,500 MiB floor); the valve logged one
+  `vm-drop-caches` drop at about 0.7 GiB true headroom, recovering about
+  1.3 GiB. API RSS was about 1.4 GiB before the tests and 1.8 GiB after
+  concurrency; the post-trim readings ranged 1.5–1.9 GiB, so the trims did not
+  produce a sustained lower RSS trend. The layer adds no source patch and the
+  engine/model/args are unchanged.
+- **Price.** The previous b12x posture, the reference arm and the new arm are
+  measured on the same prompt, budget, sampling and harness; the previous
   posture and the reference arm were re-measured in the paired baseline window
-  before the 2.0.0 validation run. Three reps per cell; all streams must
-  complete and be non-error; the mean aggregate decode is reported. This is a
-  paired comparison, not a sum over unrelated runs.
+  before the validation runs. Three reps per cell; all streams must complete
+  and be non-error; the mean aggregate decode is reported. The memory-layer
+  run tracked the reference within a few tenths of a percent at c1/c4/c8.
 
 ## Evidence and limits
 
-- The comparison is a single paired run (new arm in the validation run;
+- The comparison is a single paired run (new arm in the validation runs;
   previous posture and reference arm re-measured in the paired baseline
   window), not a multi-seed or multi-day study. The price cells are rounded; a
   re-run should be compared against a known posture rather than against the
   rounded text alone.
 - Text validation only. The reference's multimodal fields are carried but this
   recipe's gates do not re-test vision.
-- The 2.0.0 layer is config drift from the reference's qualified `tp3-triangle`
-  profile and prints a qualified-config-drift warning at start; the start's
-  `--unqualified-shape` option is accepted but is not required for this
-  overlay. The release benchmark for the reference's own 64 KiB triangle shape
-  is a separate qualification.
+- The full 1M / 16-sequence / 5.27 GB-KV shape on the 4 KiB kernel is config
+  drift from the reference's qualified `tp3-triangle` profile and prints a
+  qualified-config-drift warning at start; the start's `--unqualified-shape`
+  option is accepted but is not required for this overlay. The reference's own
+  release qualification is for the 64 KiB + memory-saver shape; that path needs
+  host surgery and is not used.
+- The admission hold and the 2 GiB warning line did not fire in this run; the
+  trim and valve did the measured memory work and the guard re-base removed
+  the old 2 GiB kill. The hold path is unit-tested; the wrapper path was
+  exercised by every request. The 4×200K burst's available-memory trough was
+  about 2.9 GiB, so it did not reproduce the 2.0.0 low point; the lowest memory-layer
+  reading was about 2.3 GiB in the 5×1M wave, above the old 2 GiB line. The
+  incident's 1.95 GiB low is below the 1 GiB kill and above the 1.5 GiB
+  admission floor; the guard re-base is the direct fix.
+- Eight renderer workers were not retested under the new guard; one worker is
+  the published setting and matched the reference price.
+- V4 sequential needles, determinism and MMLU were not re-run in the
+  memory-layer run; they are carried from the reference adoption run on the
+  same image, model and engine arguments and are unchanged by the memory layer.
 - The validation did not exercise a network relay or a user-facing gateway; the
   price and long-context numbers are direct-loopback measurements.
 - The raw files (per-request JSON, metrics, memory records, logs and verdict)

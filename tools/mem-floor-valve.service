@@ -1,5 +1,5 @@
-# Page-cache valve for the node that runs the API server — see "A valve that
-# keeps the margin" in the README. Install it for the user that runs the
+# Page-cache valve for the node that runs the API server — see the memory
+# section in docs/CONFIGURATION.md. Install it for the user that runs the
 # engine, as that user:
 #
 #   mkdir -p ~/.local/lib/ds41 ~/.config/systemd/user

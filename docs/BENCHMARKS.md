@@ -1,31 +1,33 @@
 # Benchmarks
 
-The new-arm numbers below are from the 2.0.0 validation run on three DGX Spark
-GB10 nodes (stock 4 KiB kernel, 200G RoCE triangle), measured through a direct
-loopback connection to the serving port. The previous-release baseline and the
-reference comparison come from the paired baseline window run before it, on
-the same prompt, harness and sampling. All numbers are rounded; the comparison
-is paired, not a multi-seed guarantee. The 1.26.0 README carried no new speed
-card, so the previous-b12x column is the 1.26.0 posture re-measured in that
-paired window.
+The new-arm numbers below are from the 2.1.0 memory-layer validation run on
+three DGX Spark GB10 nodes (stock 4 KiB kernel, 200G RoCE triangle), measured
+through a direct loopback connection to the serving port. The previous-release
+baseline and the reference comparison come from the paired baseline window run
+before it, on the same prompt, harness and sampling. All numbers are rounded;
+the comparison is paired, not a multi-seed guarantee. The 1.26.0 README carried
+no new speed card, so the previous-b12x column is the 1.26.0 posture
+re-measured in that paired window.
 
 ## Decode price
 
 Workload: one matched prose prompt, thinking off, 200 output tokens per stream,
 three repetitions per cell, mean aggregate decode over all streams. The same
 prompt, harness and sampling were used for the previous b12x posture, the
-reference arm and 2.0.0.
+reference arm and the new arm.
 
-| streams | 2.0.0 (vLLM 0.35 reference) | previous b12x posture (paired baseline) | ratio |
+| streams | this release (vLLM 0.35 reference) | previous b12x posture (paired baseline) | ratio |
 |---:|---:|---:|---:|
 | 1 | ~70 tok/s | ~47 tok/s | ~1.5× |
 | 4 | ~225 tok/s | ~100 tok/s | ~2.2× |
 | 8 | ~400 tok/s | ~116 tok/s | ~3.4× |
 
 The reference arm in the same paired window read about 70 / 226 / 400 tok/s;
-2.0.0 tracked it within a few tenths of a percent.
+the new arm tracked it within a few tenths of a percent (about 1.00× at
+c1/c4/c8). The restored memory layer, trim and valve did not cost decode
+throughput.
 
-Every repetition completed with all streams valid. The 2.0.0 layer also
+Every repetition completed with all streams valid. The layer also
 matches the reference release's own decode measurements, so the gain comes
 from the engine/kernel move, not from lowering the served shape.
 
@@ -38,20 +40,28 @@ from the engine/kernel move, not from lowering the served shape.
 - **Sixteen simultaneous ~335K requests** — 16/16 secrets found; walls about
   31–395 s.
 - **KV capacity** — 5,485,052 tokens at the 1M context, 5.23× one full request.
-- **Memory** — the head recorder sampled about 450 times; the trough of available
-  memory was about **2.1 GiB**. Before tests, after needles, after 5×1M, after
-  16×335K and after the full battery the head read roughly 4.0, 3.4, 3.3, 3.3
-  and 3.3 GiB available. No guard trip and no OOM; the engine was alive at the
-  end.
-- **Startup** — in the validation's warm-cache start, `cluster start` recorded
-  `API ready` at about 84 s and `/v1/models` passed at about 127 s. A cold
-  first start compiles kernels into the JIT cache and can take much longer
-  (the reference warns up to about 45 minutes); later starts reuse the cache.
+- **Memory** — in the 2.1.0 memory-layer run the head recorder took about 240
+  samples of `MemAvailable`; the trough was about **2.3 GiB**, above the 2 GiB
+  warning line. Before the tests, after the four-request burst, after 5×1M,
+  after 16×335K and after the full battery the head read roughly 3.9, 3.8,
+  3.6, 3.6 and 3.6 GiB available. The 4×200K burst's own trough was about
+  2.9 GiB. No guard warning, no guard kill and no OOM; the engine was alive at
+  the end. Six forced API-server trims returned about half a gigabyte in
+  total; at about 0.7 GiB true headroom the valve dropped clean cache and
+  recovered about 1.3 GiB. The earlier reference-adoption run (no layer,
+  guards 3/2) had an available-memory trough of about 2.1 GiB.
+- **Startup** — in the memory-layer validation's warm-cache start, `cluster
+  start` recorded `API ready` at about 80 s and `/v1/models` at about two
+  minutes. A cold first start compiles kernels into the JIT cache and can take
+  much longer (the reference warns up to about 45 minutes); later starts reuse
+  the cache.
 
-The 2 GiB steady guard was the binding limit for tokenizer memory, not for the
-KV pool: with more than one renderer tokenizer worker, the five 1M request
-wave exceeded the guard during tokenization; one worker kept the trough above
-the guard. The deployment therefore sets `--renderer-num-workers 1`.
+The old 2 GiB steady guard was the binding limit for tokenizer memory, not for
+the KV pool: with more than one renderer tokenizer worker, the five 1M request
+wave exceeded that guard during tokenization; one worker kept the trough above
+it. The deployment keeps `--renderer-num-workers 1`; the steady guard is now
+1 GiB with a 2 GiB warning line, and the memory layer adds admission and trim.
+Eight renderer workers were not retested under the new guard.
 
 ## Quality
 
@@ -64,6 +74,10 @@ the guard. The deployment therefore sets `--renderer-num-workers 1`.
 - Knowledge: **MMLU-285, 285/285** on both the clean and candidate runs; the
   paired confidence interval spans parity.
 - NaN gate and constrained determinism (three repeats identical): pass.
+- Memory-layer run: the official suite, live protocol, capability, quality
+  compare, NaN, the four-request burst, 5×1M, 16×335K and price were re-run;
+  V4 sequential needles, determinism and MMLU were carried from the reference
+  adoption run on the same image, model and engine arguments.
 
 The full gate list and evidence structure are in [`VALIDATION.md`](VALIDATION.md).
 

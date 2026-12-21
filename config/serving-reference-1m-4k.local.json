@@ -4,6 +4,17 @@
     "shape": "tp3-triangle"
   },
   "set": {
+    "environment": {
+      "DS41_ADMIT": "1",
+      "DS41_ADMIT_FLOOR_MIB": "1500",
+      "DS41_ADMIT_MAX_WAIT_S": "180",
+      "DS41_ADMIT_POLL_MS": "250",
+      "DS41_TRIM": "1",
+      "DS41_TRIM_FORCE_S": "120",
+      "DS41_TRIM_FORCE_MAX_RUNNING": "2",
+      "DS41_TRIM_POLL_S": "10",
+      "DS41_TRIM_IDLE_POLLS": "3"
+    },
     "model": "v41-flash-1214-moonmath",
     "models": {
       "v41-flash-1214-moonmath": {
@@ -20,7 +31,8 @@
       "prefix_cache_retention_interval": 512
     },
     "host": {
-      "memguard_gib": 2,
+      "memguard_gib": 1,
+      "memguard_warn_gib": 2,
       "startup_memguard_gib": 3,
       "kernel": {
         "release": "7.0.0-1027-nvidia",
@@ -29,7 +41,24 @@
       }
     },
     "container": {
-      "name": "ds41-flash-tp3"
+      "name": "ds41-flash-tp3",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/layer",
+          "/opt/ds41-layer",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/layer/ds41layer.pth",
+          "/usr/local/lib/python3.14/dist-packages/ds41layer.pth",
+          "ro"
+        ]
+      ]
     },
     "deployment": {
       "ready_url": "http://127.0.0.1:8600/v1/models"
@@ -120,5 +149,5 @@
       "{\"ced\":{\"prefix_extend\":false,\"replay_window\":128},\"dead_rows_tau\":0.2,\"display_carveout_weights\":true,\"l2_prefetch\":{\"enabled\":true,\"ffn_mb\":12,\"grid\":2,\"next_mb\":12,\"wo_bands\":\"17-32=12\",\"wo_mb\":15},\"scheduler\":{\"idle_burst_coalesce_ms\":20,\"idle_burst_quiet_ms\":0.4,\"late_admission_layer\":30},\"sink\":{\"enabled\":true}}"
     ]
   },
-  "notes": "Recipe 2.0.0 layer: the reference stack's tp3-triangle shape with the full 1M / 16-sequence / 5.27 GB KV sizing on the stock 4 KiB kernel, 3 GiB startup / 2 GiB steady memory guards, and one renderer tokenizer thread. Serves the full MoonMath 1214 checkpoint on port 8600 as container ds41-flash-tp3 with aliases uncensored, main and deepseek-v4.1-flash."
+  "notes": "Recipe 2.1.0 layer: the reference stack's tp3-triangle shape with the full 1M / 16-sequence / 5.27 GB KV sizing on the stock 4 KiB kernel. The 1.x memory engineering runs in the container: front-door admission (DS41_ADMIT) and the API-server trim (DS41_TRIM) are loaded by a .pth site hook from cache/layer. The reference memguard is armed 3 GiB startup / 1 GiB steady with a 2 GiB warning line, so normal request bursts are not killed. One renderer tokenizer thread. Serves the full MoonMath 1214 checkpoint on port 8600 as container ds41-flash-tp3 with aliases uncensored, main and deepseek-v4.1-flash."
 }

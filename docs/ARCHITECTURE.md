@@ -10,9 +10,10 @@
    Docker image build, the per-node memory guards and the tested launch
    lifecycle.
 2. **This recipe layer** — `config/serving-reference-1m-4k.local.json`,
-   `config/nodes.json`, `config/site.json` and the validation record. It
-   extends the reference's `tp3-triangle` definition with the model, the full
-   1M shape, the 4 KiB kernel setting, the guards, the lane surface and the
+   `config/nodes.json`, `config/site.json`, `layer/`, the valve in `tools/`
+   and the validation record. It extends the reference's `tp3-triangle`
+   definition with the model, the full 1M shape, the 4 KiB kernel setting, the
+   guards and warning line, the memory layer, the lane surface and the
    tokenizer setting. It copies no reference source and does not fork it.
 
 ## Upstream pins
@@ -48,10 +49,24 @@ parts that define this serving posture:
 - **Kernel and guards** — the stock 4 KiB kernel path instead of the 64 KiB +
   memory-saver path: the layer sets the kernel release, page size 4096 and
   `memory_saver_required: false`. On each node the reference installs a 3 GiB
-  startup memguard and a 2 GiB steady memguard.
+  startup memguard and a 1 GiB steady memguard with a 2 GiB warning line. The
+  2 GiB steady line of 2.0.0 was too high for normal four-request bursts; the
+  1 GiB steady / 2 GiB warning pair keeps a kill line below a normal burst and
+  an early warning line where the old guard used to kill.
+- **Memory layer** — `layer/` is a `.pth`-loaded site hook in the API server
+  process (PID 1 only). It restores the 1.x front-door admission (floor
+  1,500 MiB, async waits, never refuses) and the API-server `malloc_trim`
+  (idle 30 s, forced every 120 s while at most two requests run). It adds no
+  source patch, no engine change and no host change; it is fail-open.
+- **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
+  `tools/vm-drop-caches`) drops clean file cache when true headroom falls
+  below 1,000 MiB. It never touches process memory or the engine. In the
+  memory-layer validation it tripped at about 0.7 GiB true headroom and
+  recovered about 1.3 GiB; the recorder's ~2.3 GiB figure is `MemAvailable`,
+  not true headroom.
 - **Tokenizer** — `--renderer-num-workers 1`. On five concurrent 1M requests,
-  the multi-worker tokenizer's memory peak exceeded the 2 GiB steady guard; one
-  worker bounds that peak while keeping the decode and prefill gates.
+  the multi-worker tokenizer's memory peak exceeded the old 2 GiB steady guard;
+  one worker bounds that peak while keeping the decode and prefill gates.
 - **Surface** — container `ds41-flash-tp3`, port `8600`, aliases `uncensored`,
   `main`, `deepseek-v4.1-flash`, and the reference's `/v1/models` and
   `/metrics` endpoints.
@@ -66,9 +81,26 @@ DSpark settings, scheduler and cache options, and image labels.
 and JIT, then switches every node to its steady guard. A guard stop kills the
 rank; because the recipe carries no automatic restore daemon, the operator
 re-runs `cluster start` after a reboot or guard stop. `cluster stop` stops both
-the container and the guards. The guards act on host-visible available memory,
-not on the KV pool or a CPU cgroup; the 2 GiB steady line is the margin that
-matters for the long-context load.
+the container and the guards; the valve is a separate user unit and is not
+stopped by `cluster stop`. The guards act on host-visible available memory,
+not on the KV pool or a CPU cgroup.
+
+The memory controls form a ladder, from early action to the kill line:
+
+1. **Valve** — true headroom below 1,000 MiB: drop clean page cache (only
+   reclaimable cache; never process memory). It tripped at about 0.7 GiB in
+   the validation and recovered about 1.3 GiB.
+2. **Warning line** — MemAvailable below 2 GiB: the memguard logs an early
+   warning only; it does not kill.
+3. **Admission** — MemAvailable below 1,500 MiB: hold a new generation request
+   in the event loop until the floor is reached or the 180 s cap expires; never
+   refuses, never holds `/health` or `/metrics`.
+4. **Trim** — during quiet or low-traffic spells, return glibc-freed pages to
+   the kernel; six forced trims returned about half a gigabyte in total in the
+   memory-layer validation.
+5. **Steady guard** — MemAvailable below 1 GiB: kill the rank. This is the last
+   resort, below the warning and admission lines. The 2.0.0 kill was at
+   1.95 GiB under the old 2 GiB line.
 
 ## Weights
 
@@ -97,9 +129,13 @@ python3 tools/test_splice_delta.py
 The previous major release used the `eugr/spark-vllm-b12x:nightly-20261015`
 image (an earlier vLLM development build) and a source-overlay set of kits:
 admission middleware, idle trim, tokenizer escape, chunked-prefill controls and
-other patches. Those files remain under `launch/`, `config/cluster.env` and
-`tools/` for history and comparison. The 2.0.0 run uses the reference stack
-and the three layer configs above; the old launcher and kits are not loaded.
-The 1.x files refer to the 1.x `docs/ARCHITECTURE.md`, `docs/FIXLOG.md` and
-`docs/KNOWN-ISSUES.md`; those 1.26.0 pages are in the repository history, while
-the same-named pages in this tree describe 2.0.0.
+other patches. Those files remain under `launch/`, `patches/` and
+`cluster.env` in the **v1.26.0** archive; 2.1.0 removes them from the
+current tree. The 2.1.x run uses the reference stack and the layer configs
+above; the old launcher and source kits are not loaded. The two 1.x mechanisms
+that are still used (trim and admission) are compactly re-implemented in
+`layer/ds41layer.py`; the valve files are restored from 1.x into `tools/`
+because they are used again. The v1.26.0 files refer to the 1.26.0
+`docs/ARCHITECTURE.md`, `docs/FIXLOG.md` and `docs/KNOWN-ISSUES.md`; those
+pages are archived at v1.26.0, while the same-named pages in this tree describe
+2.1.x.

@@ -59,7 +59,7 @@ curl -s http://spark-head:8600/v1/chat/completions \
   recipe's validation includes a 14-check capability battery and a live
   protocol check; it is not an exhaustive tool-schema test.
 - **Images.** The reference config keeps `--limit-mm-per-prompt {"image":67}`
-  and `--mm-processor-cache-gb 0`. The published 2.0.0 validation is text-only;
+  and `--mm-processor-cache-gb 0`. The published 2.1.0 validation is text-only;
   vision is carried by the reference config but not re-tested here.
 
 ## Metrics
@@ -77,4 +77,6 @@ The reference returns the usual HTTP statuses: 400 for a malformed request,
 when the engine process is unavailable or the request exceeds a runtime limit.
 A request whose prompt exceeds the 1M context fails at admission; split or
 shorten it. A request stopped by the memory guard appears as a connection error
-or 5xx, with the guard line in the node's journal.
+or 5xx, with the guard line in the node's journal. A request held below the
+admission floor waits rather than failing; the hold is logged by the memory
+layer.

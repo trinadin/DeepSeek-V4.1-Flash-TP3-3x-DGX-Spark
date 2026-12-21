@@ -1,7 +1,7 @@
 #!/bin/sh
 # vm-drop-caches — drop clean file cache and reclaimable slab, nothing else.
 #
-# The command the README gives for the pre-boot drop, wrapped so sudo can
+# The clean-cache drop, wrapped so sudo can
 # grant exactly this and nothing else:
 #
 #     sync; echo 3 > /proc/sys/vm/drop_caches
@@ -12,9 +12,8 @@
 #
 # What it never touches: any process's own memory, shared memory, and device
 # memory. On this hardware the model's weights live in device memory once
-# loaded, and with this recipe's load format (`LOAD_FORMAT=b12x`) both the
-# loader and the memory-table reader open their files O_DIRECT, so the
-# model's data does not pass through the page cache at all.
+# loaded; dropping the page cache only removes clean copies of file data and
+# reclaimable slab, so it does not evict the loaded model.
 #
 # Root only: writing /proc/sys/vm/drop_caches requires it. Install it
 # root-owned and not writable by anyone else — a sudoers rule points here:
