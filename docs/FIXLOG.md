@@ -8,7 +8,7 @@ changes and traps specific to the reference stack and the memory layer.
    calibrated to the five-1M battery (trough about 2.1 GiB). A four-request
    burst dropped available memory by about 0.9 GiB in two seconds and crossed
    the 2 GiB line by about 50 MiB; the guard killed the container while the
-   kernel and KV pool were healthy. The kill level was 1,996 MiB (1.95 GiB),
+   kernel and KV pool were healthy. The kill level was about 1.95 GiB, about
    52 MiB below the 2 GiB line. The fix is 3 GiB startup / **1 GiB steady**
    with a **2 GiB warning line**, not a bigger KV or a restart. Check the
    memguard journal for `killing ... during steady` when a rank disappears.
@@ -43,7 +43,7 @@ changes and traps specific to the reference stack and the memory layer.
    immediately. The floor is 1,500 MiB, above the 1 GiB kill line and below the
    2 GiB warning line; max wait 180 s. In the memory-layer validation it did
    not hold any request because available memory stayed above the floor; the
-   the 2.0.0 low of 1.95 GiB would also have been above the floor. It is a safety
+   2.0.0 low of 1.95 GiB would also have been above the floor. It is a safety
    net, not the measured fix.
 6. **The trim needs the running-request count.** `vllm:num_requests_running` is
    read from the in-process Prometheus registry. The trim runs when idle for
@@ -59,9 +59,8 @@ changes and traps specific to the reference stack and the memory layer.
    logged one drop at about 0.7 GiB true headroom and recovered about 1.3 GiB;
    its desk test is 188 checks. It needs `sudo -n /usr/local/sbin/vm-drop-caches`;
    a failed reclaim is logged as `RECLAIM FAILED` and the valve keeps polling.
-   A duplicate old valve unit (`ds41-mem-floor.service`) was also running
-   during the validation window; the new unit made the measured drop and the
-   old unit was retired after the window.
+   A duplicate older valve unit was also running during the validation; the
+   new unit made the measured drop and the older unit was retired afterwards.
 8. **One renderer tokenizer thread.** With eight or two renderer workers, the
    earlier five-1M wave exceeded the old 2 GiB guard (killed at about 1.5 GiB
    headroom); one worker passed. The memory-layer validation with one

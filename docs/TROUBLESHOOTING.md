@@ -82,8 +82,8 @@ the wrapper.
 The **1 GiB steady guard** acts on host-available memory, with a **2 GiB warning
 line**; the startup guard is 3 GiB. A memory-pressure kill is usually the
 tokenizer or the API server, not the KV pool. The old 2 GiB steady guard was
-too high for a normal four-request burst and killed the lane at 1,996 MiB
-(1.95 GiB) available, 52 MiB under the line; 2.1.0 re-based it to 1 GiB and
+too high for a normal four-request burst and killed the lane at about 1.95 GiB
+available, about 52 MiB under the line; 2.1.0 re-based it to 1 GiB and
 restored the 1.x admission, trim and valve. If a rank is killed:
 
 1. Read the node's memguard journal for the threshold and time. A kill reads

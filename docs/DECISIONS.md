@@ -42,7 +42,7 @@ was calibrated to the five-1M battery, whose trough was about 2.1 GiB, not to
 normal traffic: a four-request burst dropped available memory by about 0.9 GiB
 in two seconds and crossed the 2 GiB line by about 50 MiB, and the guard killed
 the container while the kernel and KV pool were healthy. The kill level was
-2,044,308 KiB = 1,996 MiB = 1.95 GiB, 52 MiB below the line. The 1.x recipe
+about 1.95 GiB, about 52 MiB under the line. The 1.x recipe
 had no 2 GiB hard kill; it tolerated a much lower true-headroom floor.
 
 The startup guard stays 3 GiB: on the 4 KiB full shape, 5 GiB killed at about
@@ -80,8 +80,8 @@ margin:
   memory-layer validation it tripped at about 0.7 GiB true headroom and
   recovered about 1.3 GiB. It is not a kill line and it cannot reclaim process
   memory; it is the 1.x early cache-reclaim helper. A duplicate old valve unit
-  was also running during the validation window; the new public unit made the
-  measured drop and the old unit was retired afterwards.
+  was also running during the validation; the new unit made the measured drop
+  and the older unit was retired afterwards.
 - The layer is fail-open and runs only in PID 1 of each container. Admission
   takes effect where the API app is built (the head's API server); the trim
   also arms in the worker containers' PID 1, where it has no request metric

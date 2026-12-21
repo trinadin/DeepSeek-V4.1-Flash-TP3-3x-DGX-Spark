@@ -134,8 +134,9 @@ other engine-level gates are unchanged by the memory layer and guard.
   exercised by every request. The 4×200K burst's available-memory trough was
   about 2.8 GiB, so it did not reproduce the 2.0.0 low point; the lowest memory-layer
   reading was about 2.3 GiB in the 5×1M wave, above the old 2 GiB line. The
-  incident's 1.95 GiB low is below the 1 GiB kill and above the 1.5 GiB
-  admission floor; the guard re-base is the direct fix.
+  incident's 1.95 GiB low is below the old 2 GiB line and above both the
+  1 GiB kill and the 1.5 GiB admission floor; the guard re-base is the direct
+  fix.
 - Eight renderer workers were not retested under the new guard; one worker is
   the published setting and matched the reference price.
 - V4 sequential needles, determinism and MMLU were not re-run in the
