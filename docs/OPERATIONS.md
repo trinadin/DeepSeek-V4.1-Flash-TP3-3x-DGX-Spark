@@ -1,176 +1,159 @@
-# OPERATIONS — ds41-flash-tp3
+# Operations
 
-The runbook for a lane that is already booted. The README covers the
-architecture and the boot; this file covers the day-two questions.
-
-## Where the boot stands
-
-Every `start` writes a persistent boot directory on each box:
-
-```
-~/ds41-flash-tp3/boots/<UTC timestamp>/
-  head.log   w1.log   w2.log   probe.txt
-```
-
-`probe.txt` carries `RAM-PROBE FINAL`, `HEADROOM GATE` and `BOOT RESULT`.
-The same boot directory survives a `stop`; `status` and `logs` find the
-latest one automatically. The legacy `/tmp/ds41-boot-*.log` paths exist
-only for a direct `bash start-tp3-fork.sh` run outside the wrapper.
-
-NCCL writes to `~/ds41-flash-tp3/logs/nccl/nccl-rank{0,1,2}.log` through a
-host bind, so the transport evidence also survives a stop. `docker logs
-ds41-flash-tp3` is the current container's stdout; `docker exec
-ds41-flash-tp3 env` is the resolved environment.
-
-## The verbs
+The reference `bin/spark` CLI owns the lifecycle. Every command that changes a
+node requires the layer profile before the subcommand:
 
 ```sh
-./launch/ds41-flash-tp3-up doctor          # local config + kits, no SSH
-./launch/ds41-flash-tp3-up preflight       # image, checkpoint, fabric, headroom
-./launch/ds41-flash-tp3-up stage-env       # one stream per box; KIT-MD5 verified
-./launch/ds41-flash-tp3-up start --yes --wait
-./launch/ds41-flash-tp3-up status          # all three boxes, one pass
-./launch/ds41-flash-tp3-up logs head       # latest persistent boot log
-./launch/ds41-flash-tp3-up logs w1 --follow
-./launch/ds41-flash-tp3-up health          # liveness only
-./launch/ds41-flash-tp3-up health --deep   # + plain/spec request + kit markers
-./launch/ds41-flash-tp3-up warm            # same warm-up without the health line
-./launch/ds41-flash-tp3-up stop            # workers first, then the head
+PROFILE=config/serving-reference-1m-4k.local.json
+bin/spark --cluster-config "$PROFILE" cluster start --apply ...
 ```
 
-`start` is destructive by design: it drops the page cache, removes any
-existing `ds41-flash-tp3` container on each box, then creates a fresh one.
-The bootstrap applies its post-gate kits inside that container's writable
-layer; `docker restart` is **not** a fresh boot and can fail the
-engine-identity gate because the patched files no longer match the stock
-pins. `start --wait` blocks until `/health` returns 200 or the container
-exits, then exits non-zero on failure.
+## Model
 
-`health --deep` and `warm` send generation requests, so they can wait behind
-the front-door admission gate for up to its 180 s maximum hold before
-generating; the wrapper allows 300 s per probe. A long wait there is the
-gate delaying entry, not a hung listener (`/health` is never held).
+Place the full MoonMath 1214 checkpoint at the same path on all three nodes:
 
-## Security
+```text
+{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath
+```
 
-- The engine listens on **`:8600` with no API key or TLS**, under
-  `--network host`. Treat it as a management-LAN service. If it must be
-  reachable beyond that LAN, put an authenticating reverse proxy in front
-  and expose only the proxy.
-- `/health`, `/v1/models`, `/metrics` and the inference endpoints share that
-  listener. The recipe's validation assumes direct access; the proxy is an
-  operator addition, not part of the boot.
-- The container runs with `--security-opt seccomp=unconfined` (io_uring),
-  `--ipc host` and `IPC_LOCK`; this is required by the b12x loader and the
-  disk-table reader.
-- No secret is stored in this repository. Site-specific values live in
-  `config/cluster.env`.
+`{home}` is the SSH user's home from `config/nodes.json`. The reference mounts
+`{home}/models` at `/hub` inside the container; the first serve argument names
+`/hub/deepseek-v4.1-flash-1214-uncensored-moonmath`. The snapshot must be a
+native 48-shard directory, not a single file or a partial download.
 
-## Switches and rollback
+The 1.26.0 delta route remains available: with the upstream 1214 base already
+under `{home}/models` and `tools/splice-delta.py` plus
+`tools/abliterated-delta-moonmath-1214.json`, rebuild the MoonMath checkpoint
+without fetching all 48 shards. See [`ARCHITECTURE.md`](ARCHITECTURE.md#weights).
 
-Every runtime overlay is one variable. A container recreation picks up the
-new value; there is no in-place hot switch.
+## Build
 
-| Switch | Shipped | Rollback / effect |
-|---|---|---|
-| `DS41_W3` | `1` | `0` = stock MoE kernel files; the coded expert-scales kit is off. Costs the documented ~2.5 GiB/rank of weights-side memory. |
-| `DS41_ROOTFIX` | `1` | `0` = stock scheduler; the stale-prefill settle is off. |
-| `VLLM_DS41_BOOST_CHUNK_TOKENS` | `4096` | Root-fix R8 threshold input. It is deliberately left at 4096 while the step budget is 2048, so the effective step is bounded by the budget; R8 also sets the priority<=0 running-pass clip to this value. The literal threshold is 1024 and binds explicitly batch-prioritized requests. To make the literal 1024 bind for ordinary traffic, set this clip to 1024 and re-measure. Raise it with the budget if the fill-first step pair is used. |
-| `DS41_MTPBUF2` | `1` | `0` = stock MTP hidden-buffer allocation and runner. |
-| `DS41_TOKENCACHE` | `1` | `0` = the stock whole-prompt encode; nothing is installed. Deleting the flag file (`/tmp/ds41-tokencache.enabled` in the container) disarms the running process without a restart. |
-| `DS41_ESCAPE` | `1` | `0` = the stock whole-prompt tokenize; the literal-tokenization block is not installed. With the piece cache on, the kit is installed after it; see `patches/ds41escape/README.md`. |
-| `DS41_MHC_TILE` | `1` | `0` = stock fallback mHC prefill tile. `1` installs the kit after the boot gate, then runs its patched-state golden test and shape check. |
-| `B12X_MHC_PREFILL_FINALIZE_THREADS` / `B12X_MHC_PDL` | `256` / `0` | Image-level mHC knobs forwarded at the image defaults; independent of the tile switch. |
-| `DS41_ADMIT` | `1` | `0` = stock API app; the bootstrap's shape check proves the middleware absent. `DS41_ADMIT_FLOOR_MIB=1200`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`: it holds new generation requests while the API server's `MemAvailable` is below the floor, never refuses, leaves `/health` and `/metrics` untouched, and fails open on an unreadable `/proc/meminfo`. |
-| `DS41_TRIM` | `1` | `0` = idle trim not installed. `DS41_TRIM_FORCE_S=120`, `DS41_TRIM_FORCE_MAX_RUNNING=2`, `DS41_TRIM_POLL_S=10` and `DS41_TRIM_IDLE_POLLS=3` are forwarded; set `DS41_TRIM_FORCE_S=0` for idle-only trim. |
-| `DS41_PIN` | `1` | `0` = stock block recycling; the session-prefix pin is off. |
-| `DS41_ENGRAM_HOST_HASH` | `1` | `0` = stock GPU hash + D2H + event-sync path. |
-| `DS41_ENGRAM_HOST_HASH_STRICT` | `1` | `0` = self-check mismatch falls back to native; `1` fails the boot loudly. |
-| `VLLM_MXFP8_LINEAR_BACKEND` | `auto` | `cutlass` = stock LM-head kernel. |
-| `LOAD_FORMAT` | `b12x` | `safetensors` = conservative loader (slower, more page cache). |
-| `B12X_AUTOTUNE` | `0` | `1` = per-shape tuning (slower boots, arena risk under memory pressure). |
-| `PAR_PREFILLS` | `2` | two prefill slots; `1` is the serialized fallback and changes the decode mixing. |
-| `VLLM_ENABLE_ROCE_ALLREDUCE` + `SPARKNET_ROCE_TOPOLOGY` | unset | set both to arm the optional one-shot transport; one without the other is refused. The fenced NCCL `.so` is optional at boot and warns when absent. |
+The image is built locally from the pinned reference; none is published to a
+registry.
 
-`DS41_PIN`, `DS41_ROOTFIX`, `DS41_W3`, `DS41_TOKENCACHE`, `DS41_ESCAPE`,
-`DS41_ENGRAM_HOST_HASH`, `DS41_MTPBUF2`, `DS41_TRIM`, `DS41_ADMIT` and
-`DS41_MHC_TILE` are read by the bootstrap; the remaining switches are read
-by the serving process.
+```sh
+bin/spark build prepare
+bin/spark --cluster-config "$PROFILE" build image --apply
+bin/spark --cluster-config "$PROFILE" cluster sync --apply
+```
 
-The KV reservation (`KV_CACHE_MEMORY_BYTES`) and the step budget
-(`MAX_NUM_BATCHED_TOKENS` / `PREFILL_TOKENS_PER_STEP`) are a pair: change
-them together, then recreate the container and take a new memory-floor
-reading.
+`build prepare` prepares the source/build context under the reference's ignored
+build directory. `build image --apply` builds on the head; `cluster sync
+--apply` gives every node the same image content and checkout. The first build
+takes time (native build); subsequent starts reuse the image. If the image is
+already present with the same content on all three nodes, only the start step
+is needed.
 
-## Monitoring and triage
+## Start
 
-- `/metrics` carries the scheduler counters: `num_requests_running`,
-  `num_requests_waiting`, spec-decode acceptance, and the KV usage gauges.
-  A rising waiting count with a flat running count is admission pressure,
-  not a crash.
-- `/health` returning 200 is only liveness; it does not prove generation.
-  `warm` (or `health --deep`) sends one plain and one spec-shaped request
-  and then checks the kit log lines; VALIDATION 2/3/9 are the deeper
-  generation checks.
-- `docker logs ds41-flash-tp3` carries the engine log. The bootstrap prints
-  one line per kit it armed; `[ds41-w3] self-check PASS` is the coded-scale
-  plane's log line, `[ds41-fork] root fix installed` is the scheduler kit,
-  `[ds41-fork] front-door admission patched ...` and `[ds41admit] armed via
-  ( ... pid 1)` show the gate in the serving process, and the engram kit
-  prints its plain/spec self-check lines on first use. A hold that lasts at
-  least one second logs `[ds41admit] held a request ...`; the line is
-  throttled globally to at most one every five seconds. Held requests do
-  not appear in the engine's waiting count because they have not entered
-  the engine.
-- NCCL's own log is `logs/nccl/nccl-rank{0,1,2}.log` on the host (`/var/log/nccl`
-  in the container), so it survives a stop.
-- Slow SSH or a slow shell on a serving box is host memory pressure, not a
-  networking mystery. Read the host floor before opening more connections.
-- If the engine is gone, read the boot directory's last `BOOT RESULT` and
-  the container's tail; the failure classes are in `docs/FIXLOG.md` and
-  `docs/TROUBLESHOOTING.md`.
+```sh
+bin/spark --cluster-config "$PROFILE" \
+  cluster start --apply --unqualified-shape --change-shape --replace
+```
 
-## Capacity and limits
+- The layer's overlay removes the reference shape's benchmark requirement, so
+  the start reports a qualified-config-drift warning rather than refusing.
+  `--unqualified-shape` is accepted and harmless here but is not required for
+  this layer.
+- `--change-shape` allows the start to replace a running engine whose shape
+  differs; `--replace` replaces the profile's own stopped container. Both are
+  safe on a fresh start.
+- `cluster start` checks the kernel, fabric, cabling, image, model and guards,
+  installs the startup memguard on each node, launches the three ranks, waits
+  for API/JIT readiness and switches to the steady guards. In the validation's
+  warm-cache start, `API ready` appeared at about 84 s and `/v1/models` passed
+  at about 127 s. A cold first start compiles kernels into the JIT cache and
+  can take much longer (the reference warns up to about 45 minutes); later
+  starts reuse the cache.
+- Do not start a second profile while this one is running. The reference's
+  `--replace` replaces only the container with the same name; another shape
+  keeps the GPU and is reported as an existing serving container.
 
-- The pool is sized for a large KV reservation at 1M context, not for the
-  largest possible token count. `MAX_NUM_SEQS` caps live sequences (12
-  shipped); the
-  pool depth is not a promise of that many simultaneous streams at full
-  context.
-- The 4096-token step budget is a **ceiling** on this scheduler (2048 ships; 4096 is the
-  fill-first alternative). A step of
-  8192 makes a waiting chat wait the whole prefill; a step of 16384
-  OOM-killed workers during compilation.
-- On the last full card's 2048 step pair, deep prefills were **~85 s** (cold
-  ~350K). Arrivals beside them were **~2 s with the boost off and ~15–20 s
-  at the shipped boost**, which holds prefill three steps in four while a
-  >=32K fill is in flight; the streaming chat paid about 2 s per token
-  meanwhile. Those rows predate v1.25.0 and are not re-cast for its changed
-  depth and gate. The literal threshold is now 1024 with R8 governing the
-  default-priority clip; the unclipped 0 point was ~76 s but arrivals wait
-  the whole fill.
-  A resumed 1M-context session pays its own prompt prefill before it decodes.
-- A new generation request can be held at the API server's front door for
-  up to 180 s while `MemAvailable` is below 1200 MiB. It is a bounded delay,
-  not a refusal; `/health` still answers. See [Known issues](KNOWN-ISSUES.md).
-- Vision adds host image-cache memory; the shipped cap is 0.5 GiB per
-  process. A very large image is processed without caching, never refused.
-- The full checkpoint is ~510 GB per box; the b12x compile cache and the
-  persistent caches add disk. Stage with room for both plus logs.
+## Verify
 
-## First 30 minutes
+```sh
+curl -s http://spark-head:8600/health
+curl -s http://spark-head:8600/v1/models
+curl -s http://spark-head:8600/metrics | grep -E 'kv_cache_size_tokens|kv_cache_max_concurrency'
+docker logs --tail 160 ds41-flash-tp3
+docker inspect -f '{{.State.Running}}' ds41-flash-tp3
+```
 
-1. `doctor` → local config and kits green.
-2. `preflight` → one green line per box; it now checks the HCA/link/MTU/GID,
-   GPU, disk, sudo and an already-running container as well as the image,
-   checkpoint and headroom.
-3. `stage-env` → one stream per box, `KIT-MD5` verified, tools/docs staged.
-4. `start --yes --wait` → blocks on `/health`; read the boot directory's
-   `BOOT RESULT`.
-5. `warm` → plain + spec request, then the kit install/self-check markers; `READY` is the
-   gate.
-6. Run `docs/VALIDATION.md` gates 1–11.
-7. Read the memory floor and set the reserve/valve if this node carries the
-   API server.
-8. Record the values you changed; a fresh container is the only way back to
-   stock.
+Expected: health 200; `/v1/models` contains `uncensored`, `main` and
+`deepseek-v4.1-flash`; `kv_cache_size_tokens="5485052"`;
+`kv_cache_max_concurrency` about 5.23; container running. `cluster start`
+prints the `API ready` and `cluster ready` lines and the per-node memguard
+lines (`startup ... 3 GiB`, `steady ... 2 GiB`); the engine's own log carries
+Uvicorn's `Application startup complete.` line followed by request logs, not
+an `API ready` line.
+
+A warm-up request is useful before measuring: a short chat and one long prompt
+of several thousand tokens confirm both the short and chunked-prefill paths
+and leave the engine ready for clients.
+
+## Stop
+
+```sh
+bin/spark --cluster-config "$PROFILE" cluster stop --apply
+```
+
+This stops the engine container and the per-node guards. It is safe to stop a
+stopped deployment; the reference reports absent nodes individually. To restart after
+a stop, run the start command again (include `--replace` so a stopped container
+is replaced).
+
+## Reboots and guards
+
+The reference installs a 3 GiB startup guard and a 2 GiB steady guard on every
+node. A guard stop kills the rank; the recipe has no automatic restore daemon,
+so after a node reboot, a guard stop or a manual stop, run `cluster start`
+again. The guards are systemd units on the nodes; `cluster stop` tears them
+down, `cluster start` installs them fresh.
+
+If a node reboots, verify the image content, kernel and model on all three
+nodes before restarting. A partial start leaves some ranks running; use
+`cluster stop --apply` and start again rather than launching a second engine.
+
+## Image rebuild and upgrade
+
+After changing the reference pin or the layer's image-related settings:
+
+1. Stop the running layer.
+2. Update the reference checkout to the new pinned commit.
+3. Rebuild (`build prepare`, `build image --apply`) and sync (`cluster sync
+   --apply`).
+4. Copy the layer configs again if the recipe changed them.
+5. Start with `--change-shape --replace` and re-verify.
+
+Do not mix an old image on one node with a new image on the others. The
+reference preflight checks content identity across all three nodes and refuses
+a mismatch.
+
+## Rollback
+
+The previous major release (1.26.0) is the b12x stack in the same tree:
+`config/cluster.env`, `launch/` and the old tools. To return to it, stop the
+2.0.0 layer, follow the 1.x quick start in the 1.26.0 README (available in the
+repository history) and start its launcher. The two stacks use different
+images, launchers and memory controls; do not run both at once. The model
+weights are shared, so the checkpoint directory does not need to change.
+
+For a rollback within 2.0.0 (for example, to a previous layer JSON), restore
+the previous `config/serving-reference-1m-4k.local.json`, run `cluster stop`,
+then start with `--change-shape --replace`.
+
+## Logs and state
+
+The reference puts the container logs on each node's Docker log; `cluster
+start` prints its own plan and readiness lines to the terminal. The engine's
+`/metrics` is the source of truth for KV capacity, concurrency and request
+counts. `/health` only says the API process is up; a guard that kills a rank
+makes `/health` fail after the fact, so check `docker inspect` and the node's
+memguard journal when a request fails.
+
+## Old 1.x files
+
+`launch/`, `config/cluster.env` and the old helper tools under `tools/` are the
+1.x b12x path. They are kept for history and comparison; 2.0.0 does not invoke
+them. When in doubt, use the reference CLI and the three layer configs listed
+in [`CONFIGURATION.md`](CONFIGURATION.md).

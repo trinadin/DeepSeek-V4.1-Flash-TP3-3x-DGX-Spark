@@ -1,0 +1,8 @@
+{
+  "shape": "tp3-triangle",
+  "set": {
+    "host": {
+      "fan_control": false
+    }
+  }
+}

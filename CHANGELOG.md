@@ -1,5 +1,27 @@
 # Changelog — ds41-flash-tp3
 
+- **2026-12 (v2.0.0 — raw vLLM 0.35 reference, full 1M shape on the 4 KiB
+  kernel, one renderer tokenizer thread)** — the serving stack moves from the
+  b12x fork to the raw upstream vLLM 0.35 reference (`spark-ds41f:1214`,
+  reference commit `cba3ceef…`, vLLM `f07ca06331e1` with 24 seam patches),
+  built locally from the pinned reference. The layer keeps the 1214 MoonMath
+  uncensored checkpoint and its delta tooling, and runs the full
+  1,048,576-context / 16-sequence / 5.27 GB-KV shape on the stock 4 KiB
+  kernel with 3 GiB startup / 2 GiB steady memory guards and DSpark k=5
+  adaptive. Container `ds41-flash-tp3` stays on port 8600 and serves
+  `uncensored`, `main` and `deepseek-v4.1-flash`. In a paired comparison (the
+  previous 1.x b12x posture re-measured in the baseline window; the new arm in
+  the validation run): about 70 / 225 / 400 tok/s at 1 / 4 / 8 streams, roughly
+  1.5× / 2.2× / 3.4× the previous posture, with quality parity; five
+  simultaneous 1M requests and sixteen ~335K requests all completed, and the
+  head's worst available memory stayed near 2.1 GiB. The reference test suite
+  reported 103 passed, 0 failed and 31 declared deselects. The 1.x b12x
+  launcher, kits, `config/cluster.env` and helper tools remain in the tree as
+  history; 2.0.0 adds the reference layer configs and new documentation and
+  does not use those 1.x components. This is a major version: the image,
+  build route and memory controls changed, while the weights and the external
+  API surface (port 8600, `main`) are carried forward.
+
 - **2026-12 (v1.26.0 — the 1214 MoonMath checkpoint)** — the shipped checkpoint
   moves from the upstream `deepseek-ai/DeepSeek-V4.1-Flash-1214 @ 1589ebaa`
   weights to the `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored @ 436dfd65`
@@ -74,7 +96,7 @@
   DSpark k=5, sequence cap 8, threshold 2048, prefill slots and share, 2048 step pair, boost,
   trim, piece cache, session pin, engram hash, root fix, MTP-buffer skip, W3 and the
   attention/MoE kernels are all carried from v1.23.1. The per-constant table is
-  in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#the-v1240-checkpoint-update). The carded
+  in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md). The carded
   performance rows remain those of the 1017 checkpoint; this release is not a new speed
   card. DeepSeek's reference encoder is MIT (notice at
   `patches/ds41escape/LICENSE-DEEPSEEK`); the vLLM-adapted portions remain Apache-2.0.

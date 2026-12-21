@@ -12,325 +12,252 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v1.26.0.** The shipped checkpoint is the 1214 MoonMath
-uncensored build of DeepSeek-V4.1-Flash-1214
-(`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65`), an abliterated
-community weights build of the upstream checkpoint. The serving profile is the
-concurrent-serving posture: DSpark k=3 with `MAX_NUM_SEQS=12`, the nominal 1024
-long-prefill threshold, the mHC prefill tile installed by the bootstrap, and the
-front-door admission gate. The literal-tokenization escape stays enabled. The
-k=5/8 form and the boost-chunk-at-1024 form remain documented alternatives, not
-shipped profiles. See the
-[changelog](CHANGELOG.md) and [Benchmarks](docs/BENCHMARKS.md#the-v1260-checkpoint-update).
-The recipe is one topology and one serving posture, not a family of configurations.
-[Architecture](docs/ARCHITECTURE.md#shipped-weights-the-1214-moonmath-build)
-covers the shipped checkpoint, its upstream base and the delta-splice route.
+**This README describes v2.0.0.** The engine is the raw upstream vLLM 0.35
+reference (`spark-ds41f:1214`, built from the pinned
+[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f) commit below),
+not the b12x fork used by 1.x. The serving layer keeps the same
+MoonMath 1214 uncensored checkpoint as 1.26.0 and runs it at the full
+1,048,576-token / 16-sequence / 5.27 GB-KV shape on the stock 4 KiB kernel,
+with 3 GiB startup and 2 GiB steady memory guards on every node, DSpark k=5
+adaptive, and one renderer tokenizer thread.
 
-**TL;DR** — Serve the 1214 MoonMath build of DeepSeek-V4.1-Flash (552B total,
-native FP4+FP8 MoE with a 196B engram conditional-memory block)
-tensor-parallel across three DGX Sparks on a 200G RoCE triangle, on a public
-digest-pinned Docker image.
-The shipped **serving profile** is tuned to stay up and stay interactive
-under load: ~4.8 GiB KV at **1M context** (~5.1M-token pool), **DSpark k=3
-with `MAX_NUM_SEQS=12`**, the **2048 deep-prefill step pair** with **two
-parallel prefill slots** and the **large-prefill boost**, the **root-fix
-scheduler kit**, the **mHC prefill tile**, the **front-door admission gate**,
-the **MTP hidden-buffer skip**, the **literal-tokenization escape**, the
-**tokenizer piece cache**, the **idle trim**, and FP8 attention internals.
-A cold boot loads weights in **~32 s**. The depth/sequence pair trades
-single-stream counting-style speed for concurrent-stream capacity; the depth
-dial and its alternatives are in
-[Architecture](docs/ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial).
-**v1.20.0** is a worker-front-end experiment documented below; it is not the
-shipped posture.
+The recipe is a **configuration layer** on the reference project, not a fork:
+the reference builds and supervises the image and containers; this folder adds
+the lane shape, model, port, aliases and the validation record. It ran a full
+capability, long-context, concurrency and price battery on three DGX Sparks; the
+headline is roughly **70 tok/s single-stream, 225 tok/s at four streams, and
+400 tok/s at eight streams** (thinking off), about **1.5× / 2.2× / 3.4×** the
+previous 1.x b12x posture, with quality parity and about 2.1 GiB of headroom
+left at the worst point of the validation.
 
-**Reading the performance rows.** The last full card was measured on the **1017
-checkpoint** under the previous **k=5/8, threshold-2048** profile; the cards
-state the transport posture of their decode rows. v1.25.0 changed the default
-depth, sequence cap and threshold, installed the mHC tile and the admission
-gate; v1.26.0 changes the shipped checkpoint. Neither release adds a new full
-card. The historical rows are labelled in [Benchmarks](docs/BENCHMARKS.md); the
-relative depth and threshold trade-offs remain in
-[Architecture](docs/ARCHITECTURE.md). A stock boot runs PYNCCL; the one-shot
-transport remains an optional layer.
+## What 2.0.0 changes
 
-## The v1.20.0 front-end experiment (reverted)
+- **Engine.** The b12x fork and its source-overlay kits are replaced by the raw
+  reference stack: canonical upstream vLLM **0.35**, pinned at
+  `f07ca06331e1` with 24 thin seam patches, plus the reference's TileLang
+  kernels, DSpark implementation and memory guards.
+- **Shape.** Full 1,048,576 context and 16 sequences on the 4 KiB kernel,
+  `--max-num-batched-tokens 6144`, `--kv-cache-memory-bytes 5268045824`
+  (5,485,052 KV tokens, 5.23× at 1M), DSpark **k=5 adaptive**, and
+  `--renderer-num-workers 1`. The reference's 64 KiB + memory-saver path is not
+  used.
+- **Lane surface.** Container `ds41-flash-tp3`, port `8600`, aliases
+  `uncensored`, `main`, `deepseek-v4.1-flash`.
+- **Simpler build.** No admission middleware, idle-trim thread, tokenizer-escape
+  kit or patched launcher is layered on top. Memory control is the reference's
+  Linux memguard at 3 GiB startup / 2 GiB steady.
+- **Unchanged.** The MoonMath 1214 checkpoint, its 1214 delta manifest and
+  `tools/splice-delta.py`; the 1M context target; the same model weights.
 
-The v1.20.0 topology keeps the three-box ring and adds no fourth machine. The
-head runs the engine with `--enable-scale-out` and its stock chat endpoints as a
-fallback; the second Spark runs two small containers beside its engine rank:
+The 1.x b12x launcher, kits, `config/cluster.env` and old helper tools stay in
+the tree as history; 2.0.0 does not use them. Their references to `docs/`
+pages or fix-log numbers point at the 1.26.0 versions in the repository
+history; the 2.0.0 pages in this tree describe the reference stack.
 
-| piece | where | bound |
-|---|---|---|
-| render server (chat template → token ids, tokenizer piece cache, parsers) | worker | 2.5 GB memory cap |
-| OpenAI bridge (chat completions ↔ token-in/token-out; one final parsed chunk) | worker | 1 GB memory cap |
-| authenticating reverse proxy | head | operator-supplied; unchanged |
+## Requirements
 
-The render server must be started with `--enable-auto-tool-choice
---tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41`; without them the
-parsers leave the model's reasoning text in `content`. With a parser configured the
-render server's **streaming** derender is not implemented (501); the bridge therefore
-accumulates the engine's token ids and calls the **non-streaming** derender once at the
-end, emitting a single `chat.completion.chunk` with `content`, `reasoning_content` and
-tool calls. A streaming client works; it does not get per-token TTFT. The stream gate
-must require a `delta` and reject an `error` — an error-only stream also ends in
-`[DONE]`.
-
-**Why it was tried and why it was reverted.** The head's chat API-server front end
-grows across a long agent session (roughly 1.5 → 3.5 GB) and has twice reached a
-head whose true headroom was near zero. Moving it off the head took that growth off
-the ~1.2 GiB margin; the worker paid a bounded ~1.1 GiB and the head margin rose to
-about 2.8 GiB. But the price was two regressions the lane would not keep: the
-engine's non-streaming token-in prefill made a 400K prompt **3.7x** slower (514.9 s
-against the head stock chat's 138.1 s) and the bridge could only emit **one final
-parsed chunk**, not token-level streaming (the render server's streaming derender is
-501 with a parser). The front end was therefore reverted; the stock chat on the head
-is the shipped posture, and the memory work continues in place with the sparse-64
-and allocator levers. The experiment's records are the v1.20.0 run log and the
-head stock-chat probe; the tokenizer piece cache remains installed in both paths.
-
-**The price, attributed.** A 400K-token chat through the bridge took **514.9 s**
-(HTTP 200) on the full receipt, against **~89 s for a cold ~350K prefill** on the
-pre-v1.20 profile. The bridge's own log places the time: the render is 0.8 s, the
-derender 0.03 s, and the engine's non-streaming token-in call is **514.0 s**. The same
-400,031-token prompt through the head's **stock chat** path takes **138.1 s** — the
-token-in path is **3.7x** the stock chat path — and costs **169 MiB** of head headroom
-(true headroom 2,884 → 2,715 MiB). The render, derender and transport are not the
-problem; the engine's token-in prefill is. The open fix is a **hybrid bridge** that
-routes long prompts to the head's stock chat and keeps short prompts on the worker; it
-is not shipped here because it needs its own receipt. The 1M context works and the
-short-prompt path is unchanged. Read this before choosing the topology for a
-long-prompt-heavy workload.
-
-**What v1.20.0 does not change.** The worker-front-end experiment was not a
-serving-profile change. That release kept the then-shipped posture (k=5, 8
-sequences, threshold 2048, stock PYNCCL with the one-shot transport as the
-opt-in). The current defaults are those in `config/cluster.env`; the k=5/8 form
-and the armed transport remain documented manual alternatives.
-
-**What this recipe is — and is not.** It is a single-lane, single-model
-serving recipe (one or more aliases) for three GB10 Sparks on one cable per RoCE pair. It is not
-an HA deployment, a multi-tenant service, or a general-purpose batch
-engine: `start` recreates the container, the image fork is pinned per
-digest and must be re-audited on any change, and there is no built-in
-authentication or TLS (put an authenticating proxy in front before exposing
-it beyond the management LAN — see *Operations*). The 4096-token step is a
-measured ceiling on this scheduler (2048 ships; see *Benchmarks*), not a starting point; the numbers are
-single-boot point estimates on this hardware class, and vision counting
-drifts at large batch sizes.
-
-(b12x is the kernel lineage of these images — it prefixes their env vars,
-the MoE backend and the loader; "the b12x fork" below means this image
-family.)
-
-**A published vLLM TP3 recipe on a publicly available image — three
-commands to a serving lane once the boxes are staged, with acceptance
-gates.** The project that
-publishes the image also ships its own
-`recipes/3x-spark-cluster/deepseek-v4.1-flash.yaml` for their cluster
-runner; the side-by-side is in
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and where they differ, that
-table is the reason this recipe reads the way it does. For landscape
-context, the community SGLang recipe for this model reads ~51 tok/s
-single-stream at 750K KV tokens and a quarter of this context; a
-source-built community fork reaches a slightly larger pool on a 64 KiB-page
-kernel — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
-
-Prerequisites:
-
-- three DGX Sparks wired as a full CX-7 RoCE triangle (three cables, one
-  per pair, MTU 9000) plus a management LAN
-- the ~510 GB checkpoint staged on every box — **~475 GiB total**: ~286 GiB
-  of weight shards plus two ~95 GiB engram shards; each rank holds its ~95 GiB
-  weight shard and reads its ~63 GiB engram share (the per-node table is in
-  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))
-- the digest-pinned image staged on every box
-- Docker with GPU support and passwordless `sudo` for the page-cache drop on
-  every box; key-based SSH between the three boxes (the wrapper uses
-  `BatchMode=yes`); `hf` with network access for the one-time checkpoint pull
-- roughly 1 TB free on the checkpoint filesystem for the checkpoint plus the
-  b12x compile cache; the delta-splice route needs another ~160 GiB
+- Three NVIDIA DGX Spark GB10 nodes cabled as a 200G RoCE triangle.
+- A stock 4 KiB kernel: **`7.0.0-1027-nvidia`**, page size 4096. The layer
+  records and was validated on this release; the reference warns on a uniform
+  kernel release/page mismatch and refuses a start when the three nodes differ
+  in kernel or page size. A uniform other kernel, including a uniform 64 KiB
+  node, is a warning on this check rather than a hard refusal, but it is not
+  the validated posture.
+- About 480 GiB of free disk per node, Docker with the NVIDIA runtime, and
+  passwordless SSH and `sudo` from the head node.
+- The full MoonMath 1214 checkpoint at
+  `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on **every**
+  node (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md#model)).
+- The reference project at commit
+  `cba3ceef871fff45c754eecf157fbbf11ce24943`.
+- The image is built locally from the pinned reference; no registry image is
+  published.
 
 ## Quick start
 
-Edit `config/cluster.env` first: the three box names and IPs, the
-checkpoint path (`MODEL_DIR` — the path **on the boxes**; the shipped
-default is a placeholder), and the two fabric selectors (`NCCL_IB_HCA`
-from `ibdev2netdev`, and `NCCL_SOCKET_IFNAME`). The preflight refuses to
-run while the fabric selectors still hold placeholders.
+Run from the reference checkout. Replace `YOURUSER` and the three host entries
+in `config/nodes.json` with the site's SSH user and hostnames; the recipe's
+`config/nodes.json` and `config/site.json` are editable examples.
 
 ```sh
-# once per box: the image (digest-pinned; a tag can move, a digest cannot)
-docker pull eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595
+git clone https://github.com/christopherowen/spark-ds41f.git
+cd spark-ds41f
+git checkout cba3ceef871fff45c754eecf157fbbf11ce24943
 
-# once per box: the shipped 1214 MoonMath checkpoint into MODEL_DIR. It has 48
-# weight/engram shards at the root (including two ~101.5 GB Engram tables) and
-# the metadata files; check the shards against the Hub's sha256 manifest before
-# serving.
-hf download MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored \
-  --revision 436dfd65 --local-dir "$MODEL_DIR"
+# Stage the recipe layer over the reference's git-ignored site files.
+cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
+cp /path/to/ds41-flash-tp3-3x-spark/config/site.json config/site.json
+cp /path/to/ds41-flash-tp3-3x-spark/config/serving-reference-1m-4k.local.json config/
+
+# Build the image on the head, then give every node the same image and checkout.
+bin/spark build prepare
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json build image --apply
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster sync --apply
+
+# The overlay removes the reference shape's benchmark requirement, so the start
+# reports a qualified-config-drift warning rather than refusing. --unqualified-shape
+# is accepted and harmless but is not required for this layer. --replace replaces
+# only this profile's container.
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
+  cluster start --apply --unqualified-shape --change-shape --replace
 ```
 
-The boot gate proves the checkpoint is a complete snapshot (48 shards at
-the root, engram included; the 12 engram index entries). `hf download`
-does not write the completion marker — add it yourself **after** the
-download has fully completed, so the gate checks your honest claim:
+Verify the endpoint:
 
 ```sh
-echo '{"complete": true}' > "$MODEL_DIR/_DOWNLOAD_COMPLETE.json"
+curl -s http://spark-head:8600/health
+curl -s http://spark-head:8600/v1/models
+curl -s http://spark-head:8600/metrics | grep -E 'kv_cache_size_tokens|kv_cache_max_concurrency'
 ```
 
-Then, from any box that can SSH the other two:
+`/v1/models` lists `uncensored`, `main` and `deepseek-v4.1-flash`. The
+`kv_cache_size_tokens` label should read **5,485,052** and the concurrency
+label about **5.23**. In this validation's warm-cache start, the `cluster
+start` log recorded `API ready` at about 84 s and the `/v1/models` check passed
+at about 127 s. A cold first start compiles kernels into the JIT cache and can
+take much longer; the reference warns up to about 45 minutes. Later starts
+reuse the cache. The engine log carries Uvicorn's `Application startup
+complete.` line and then request logs; `API ready` belongs to the `cluster
+start` log.
 
-```sh
-./launch/ds41-flash-tp3-up preflight    # image, checkpoint, fabric, headroom
-./launch/ds41-flash-tp3-up stage-env     # one stream/box: config, launcher, kits, tools, docs, KIT-MD5
-# no passwordless sudo? on EVERY box, before start: sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
-./launch/ds41-flash-tp3-up start --yes --wait  # head, workers, then /health
-./launch/ds41-flash-tp3-up warm          # plain + spec request + kit markers
-```
+## The served profile
 
-`preflight` is read-only (never pulls) and checks, per box, the image's
-manifest digest and RootFS content hash, the checkpoint directory, the
-HCA/link/MTU/GID, GPU visibility, free disk, passwordless sudo, and an
-already-running container. `stage-env` sends `config/cluster.env`,
-`launch/start-tp3-fork.sh`, `launch/tp3-kit/`, every `patches/` kit,
-`tools/` and `docs/` in one tar stream per box and verifies the `KIT-MD5`
-manifest on arrival. The kit is the in-container
-engine-identity gate: the image is patched at runtime by the bootstrap, so
-the manifest digest alone cannot prove what executes — the gate asserts
-the build stamp and the hashes of the engine-critical files before the
-engine starts. A newer upstream nightly fails that gate until re-audited;
-that is the intended adoption gate.
+| item | value |
+|---|---|
+| reference commit | `cba3ceef871fff45c754eecf157fbbf11ce24943` |
+| upstream | vLLM 0.35, `f07ca06331e1`, 24 seam patches; TileLang kernels |
+| image | `spark-ds41f:1214`, built locally from the reference |
+| container / port | `ds41-flash-tp3` / `8600` |
+| aliases | `uncensored`, `main`, `deepseek-v4.1-flash` |
+| model | full MoonMath 1214 uncensored, 48-shard native checkpoint |
+| context / sequences | 1,048,576 / 16 |
+| KV | 5,268,045,824 bytes; 5,485,052 tokens at 1M (5.23×) |
+| decode | DSpark k=5 adaptive; `--max-num-batched-tokens 6144` |
+| tokenizer | `--renderer-num-workers 1` |
+| kernel / guards | `7.0.0-1027-nvidia`, 4096-byte pages; 3 GiB startup / 2 GiB steady memguard |
 
-Two files are the load-bearing contract and worth reading before you run
-anything: `launch/start-tp3-fork.sh` (what boots a box) and
-`launch/tp3-kit/engine-identity.json` (what the boot is allowed to
-execute). The patch kits under `patches/` are the rest of the contract:
-`ds41-pin`, `ds41-w3`, `ds41-rootfix`, `ds41mtpbuf2`, `ds41tokencache`,
-`ds41escape`, `ds41trim`, `ds41admit`, `ds41mhc-tile` and `engram-host-hash`
-are installed by the bootstrap. The mHC tile and the front-door admission gate
-are on by default (`DS41_MHC_TILE=1`, `DS41_ADMIT=1`) and each has a boot-time
-golden and shape check; `DS41_MHC_TILE=0` or `DS41_ADMIT=0` disables it.
+The full field-by-field layer is in
+[`config/serving-reference-1m-4k.local.json`](config/serving-reference-1m-4k.local.json);
+the reasoning is in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 
-**First request** (the full acceptance suite is `docs/VALIDATION.md`):
+## Measured
 
-```sh
-curl http://HEAD_IP:8600/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model": "main", "messages": [{"role": "user", "content": "Reply with the single word: ready"}], "max_tokens": 8, "temperature": 0}'
-```
+A paired direct-loopback comparison on three DGX Sparks, thinking off, 200
+output tokens per stream, three repetitions per cell. The previous-release
+column is the 1.26.0 b12x posture re-measured in the paired baseline window;
+the new arm was measured in the 2.0.0 validation run. The comparison is
+paired, not two unrelated runs:
 
-Expect HTTP 200, a short completion, `finish_reason: "stop"`.
+| cell | this release | previous b12x posture (paired baseline) | ratio |
+|---|---:|---:|---:|
+| 1 stream | ~70 tok/s | ~47 tok/s | ~1.5× |
+| 4 streams | ~225 tok/s | ~100 tok/s | ~2.2× |
+| 8 streams | ~400 tok/s | ~116 tok/s | ~3.4× |
 
-**Network exposure.** The engine binds `:8600` under `--network host` with
-**no API key and no TLS**; the quick-start `curl` is a management-LAN call.
-Put an authenticating reverse proxy in front before exposing it further,
-and keep the workers' `TCPStore` port on the trusted network. The full
-day-two runbook — logs, stop/start, security, rollback and triage — is
-[`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+The layer tracked the reference release's own decode measurements within a
+few tenths of a percent. Concurrent long-context checks passed: five simultaneous
+full-1M requests (5/5) and sixteen simultaneous ~335K requests (16/16), with
+all needles found. The head's available memory never fell below roughly
+**2.1 GiB**; the phase readings stayed between about 3.3 and 4.0 GiB. Quality
+was unchanged: 14/14 capability checks, no refusal or empty-response
+regression, three 1M-token haystack needles found, MMLU-285 285/285 against the
+clean baseline (parity), NaN and determinism gates clean, and the reference
+release test suite at **103 passed, 0 failed, 31 declared deselects** (28
+upstream-declared + 3 recipe-declared).
 
-**Reading the container command without starting it:** `PRINT_CMD=1`
-prints the `docker run` command the boot would run, one argument per line
-plus a copy-pasteable single line, after the recipe's own pre-boot
-assertions pass:
-
-```sh
-cd ~/ds41-flash-tp3
-set -a; . config/cluster.env; set +a
-NODE_IP=192.168.0.10 NODE_RANK=0 ROLE=head PRINT_CMD=1 bash start-tp3-fork.sh
-```
-
-This is how you check every value in `config/cluster.env` reached the
-container — a knob that is read but never forwarded shows up as the
-engine's default where you expected your value, a defect class this
-recipe has already been bitten by (FIXLOG).
+Numbers are approximate, come from a paired comparison (one validation run and
+one paired baseline window), and are not a multi-seed guarantee. See
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and
+[`docs/VALIDATION.md`](docs/VALIDATION.md) for the full method and gate list.
 
 ## Operations
 
-The day-two runbook is [`docs/OPERATIONS.md`](docs/OPERATIONS.md). The short
-version:
+Stop, start and inspect with the reference CLI; the profile name is required on
+every `--apply` command:
 
 ```sh
-./launch/ds41-flash-tp3-up doctor          # local config + kit check, no SSH
-./launch/ds41-flash-tp3-up preflight       # image, checkpoint, fabric, headroom
-./launch/ds41-flash-tp3-up stage-env       # one stream per box; KIT-MD5 verified
-./launch/ds41-flash-tp3-up start --yes --wait  # block until /health
-./launch/ds41-flash-tp3-up status          # all three boxes, one pass
-./launch/ds41-flash-tp3-up warm            # plain + spec request, then kit markers
-./launch/ds41-flash-tp3-up logs head       # latest persistent boot log
-./launch/ds41-flash-tp3-up stop            # workers first, then head
+# stop
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster stop --apply
+
+# start again
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
+  cluster start --apply --unqualified-shape --change-shape --replace
+
+# logs and engine state
+docker logs --tail 160 ds41-flash-tp3
+docker inspect -f '{{.State.Running}}' ds41-flash-tp3
 ```
 
-`start` drops the page cache and **removes any existing container** before
-creating a fresh one. The bootstrap applies its post-gate kits inside that
-container; `docker restart` is therefore not a fresh boot and can fail the
-engine-identity gate. Each `start` writes a persistent boot directory,
-`~/ds41-flash-tp3/boots/<UTC timestamp>/`, with `head.log`, `w1.log`,
-`w2.log`, and `probe.txt` (`BOOT RESULT`, `HEADROOM GATE`); the NCCL logs
-live under `logs/nccl/` and survive a stop. `status`, `logs`, and
-`start --wait` are the day-two verbs. Run [`docs/VALIDATION.md`](docs/VALIDATION.md)
-after every boot; gates 6–8 run on the head, in `~/ds41-flash-tp3/`; gate 11
-needs Docker and the container log on the head, with no staged path.
+The reference `cluster start` installs the per-node memory guards and waits for
+API/JIT readiness. There is no automatic restore daemon in this recipe: a node
+reboot or a memguard stop leaves the lane down until `cluster start` is run
+again. `cluster stop` stops the engine and the guards; `--replace` is safe to
+use on a repeat start. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for
+troubleshooting, image rebuilds and rollback.
 
-## Stack
+## Known limits
 
-| Component | Pin |
+- The image is built locally; the reference does not publish a registry image.
+- The layer is config drift from the reference's qualified `tp3-triangle`
+  profile and prints a qualified-config-drift warning at start. The start's
+  `--unqualified-shape` option is accepted and harmless here, but the overlay
+  removes the shape's benchmark requirement, so it is not what makes the start
+  pass.
+- One 1M/16-sequence shape on three nodes only; the reference's 64 KiB
+  memory-saver path is not used.
+- Validation is text-only. The reference config carries its multimodal fields
+  (`--limit-mm-per-prompt`), but this recipe's published gates do not re-test
+  vision.
+- The 1214 MoonMath checkpoint is a community abliterated build; see
+  [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) for its status and for the
+  single-run caveat.
+- The 1.x b12x stack remains in the tree as history for comparison and
+  rollback; do not mix its image, launcher and `config/cluster.env` into the
+  2.0.0 run.
+
+See [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) for the complete list.
+
+## Documentation
+
+| document | contents |
 |---|---|
-| Image | `eugr/spark-vllm-b12x:nightly-20261015` (digest `sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595`) |
-| Checkpoint | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored` @ `436dfd65` — an abliterated build of `deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `1589ebaa`; 23 of 48 shards differ from the upstream checkpoint, the other 25 and the metadata/chat-template files are byte-identical; ~510 GB / ~475 GiB in 48 shards (two ~101.5 GB Engram tables); each rank loads ~95 GiB of weights |
-| vLLM | `v0.1.dev21830+g8244d1c44.d20261015` (fork build) |
-| MoE backend | `B12X_MXFP4_MXFP8` (b12x, with the tiny-decode kill switch on) |
-| Dense GEMM | FlashInferCutlassMxfp8LinearKernel |
-| Model runner / KV layout / CUDA graphs | V2 / BLHNC / FULL_AND_PIECEWISE |
-| DSpark MTP buffer | `patches/ds41mtpbuf2/` — skip the unused 80 MiB/rank allocation at the shipped 2048 step; default on (`DS41_MTPBUF2=1`) |
-| Tokenizer piece cache | `patches/ds41tokencache/` — no whole-prompt re-encode on every turn; roughly an eighth of a GiB of front-end growth over three long sessions, against roughly half a GiB stock (the posture measured is in the kit's README); default on (`DS41_TOKENCACHE=1`) |
-| Literal-tokenization escape | `patches/ds41escape/` — added-token spellings written by the client stay text; the eight grounding tokens stay control only in assistant content, reasoning and tool-call arguments; tool-result-only user turns follow the 1214 rule; default on (`DS41_ESCAPE=1`) |
-| mHC prefill tile | `patches/ds41mhc-tile/` — promote the vendor's 4096-token tile geometry to every >=2048-token plan; installed after the boot gate; default on (`DS41_MHC_TILE=1`) |
-| Front-door admission | `patches/ds41admit/` — an ASGI middleware on the generation endpoints: while `MemAvailable` at the API server is below 1,200 MiB, a new request is held in short async waits, up to 180 s, and never refused; `/health` and `/metrics` always pass; default on (`DS41_ADMIT=1`) |
-| Runtime kits (bootstrap-installed) | `ds41-pin` (session pin), `ds41-w3` (coded expert scales + loader hook), `ds41-rootfix` (stale-prefill settle), `ds41mtpbuf2`, `ds41tokencache` (piece cache), `ds41escape` (literal tokenization), `ds41trim` (idle trim), `ds41admit` (front-door admission), `ds41mhc-tile` (mHC tile), `engram-host-hash`; the two-file KV-capacity overlay is installed before the boot gate |
-| Optional layer | `sparknet` one-shot transport (off by default; see [Transport](docs/ARCHITECTURE.md#transport-nccl-today-one-shot-optional)); decode-throughput reference rows state when they used it armed |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | stack, reference pin, shape, memory guards, weights |
+| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | every layer field and how to edit the site maps |
+| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | price table, concurrency, headroom, method |
+| [`docs/VALIDATION.md`](docs/VALIDATION.md) | complete gate table and evidence |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | build, start, verify, stop, rollback |
+| [`docs/IMAGE.md`](docs/IMAGE.md) | upstream pins and image build provenance |
+| [`docs/API.md`](docs/API.md) | endpoint, models, chat and reasoning fields |
+| [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | common failures |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | why this stack and shape |
+| [`docs/FIXLOG.md`](docs/FIXLOG.md) | what changed in 2.0.0 |
+| [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) | limits and caveats |
 
-## Deep dives
+## Weights
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — memory floor, valve and the
-  tokenizer piece cache, prefill step,
-  decode stack, transport, bring-up walls, hardware, engram, vision, speculative decode,
-  shipped weights and the upstream base.
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — served numbers, depth and concurrency,
-  comparison with other recipes.
-- [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) — the exhaustive environment, the
-  values to touch, and re-audit triggers.
-- [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — day-two verbs, status/logs, switches,
-  rollback, triage.
-- [`docs/VALIDATION.md`](docs/VALIDATION.md) — the 11 boot gates.
-- [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) and
-  [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) — the current caveats and the
-  symptom-to-action table.
-- [`docs/DECISIONS.md`](docs/DECISIONS.md) — why this one posture and not the alternates.
-- [`docs/API.md`](docs/API.md) — OpenAI-compatible request examples.
-- [`docs/IMAGE.md`](docs/IMAGE.md) — the image/kernel audit and why the pin did not move.
-- [`CHANGELOG.md`](CHANGELOG.md) — every shipped change.
+The default checkpoint is
+[`MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`](https://huggingface.co/MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored)
+(`436dfd65`): the 1214 architecture, tokenizer and quantisation, with 23 of 48
+shards changed from the upstream 1214 base. Place the full snapshot in
+`{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on each node.
 
-## Credits
+The 1214 base remains a drop-in alternative. The recipe ships
+`tools/splice-delta.py` and the 1214 delta manifest
+(`tools/abliterated-delta-moonmath-1214.json`, 108 candidate tensors, 92 in the
+changed shards) so an already-staged upstream base can be rebuilt into the
+MoonMath checkpoint without re-downloading all 48 shards. See
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#weights).
 
-- The eugr/spark-vllm-b12x project (the spark-vllm-docker lineage) — the b12x images and the
-  GB10-optimized kernels this recipe runs on
-- DeepSeek — the model and the V4.1 reference encoder (the literal-tokenization and tool-result turn semantics; MIT, notice included with `patches/ds41escape/`)
-- MoonMath-ai — the 1214 MoonMath uncensored/abliterated weights (MIT)
-- The MiaAI-Lab recipe — the NCCL buffer-cap fix (their documented
-  4.7 GiB → 139 MiB change is what unlocked the head node), and the
-  SGLang comparison numbers
-- The christopherowen/dgx-spark-networking project — the one-shot
-  transport's wiring (Apache-2.0; `launch/tp3-kit/sparknet/`)
+## Credits and license
 
-## License
-
-MIT for the files original to this repository. The files under
-`launch/tp3-kit/overlay/` are modified copies of Apache-2.0 vLLM sources
-and remain Apache-2.0; the Apache-2.0 text ships at
-`launch/tp3-kit/overlay/LICENSE`, and the MIT grant does not cover them.
-The `patches/ds41escape/` block is adapted from vLLM's tokenizer wrapper
-(Apache-2.0) and DeepSeek's reference encoder (MIT); the same Apache-2.0
-text governs the vLLM-derived portions, and the DeepSeek copyright and
-permission notice ships at `patches/ds41escape/LICENSE-DEEPSEEK`.
+- The reference engine, build and benchmark project is
+  [Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
+  (Apache-2.0), at the commit pinned above, including the vLLM 0.35 base and
+  the 1214 release.
+- The model is the MoonMath community build of DeepSeek-V4.1-Flash-1214.
+- The previous 1.x recipe used the
+  [`eugr/spark-vllm-b12x`](https://hub.docker.com/r/eugr/spark-vllm-b12x) image
+  (built by [`eugr/spark-vllm-docker`](https://github.com/eugr/spark-vllm-docker))
+  and b12x kernels; 2.0.0 keeps that lineage only as comparison and history.
+- The recipe itself (layer config, docs and tools) is MIT-licensed; see
+  [`LICENSE`](LICENSE). Upstream components keep their own licenses.

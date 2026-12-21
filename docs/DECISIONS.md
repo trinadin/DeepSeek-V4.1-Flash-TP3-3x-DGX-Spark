@@ -1,98 +1,66 @@
-# Decisions — why this one posture
+# Decisions
 
-The recipe ships **one** serving posture. This page records the choices that
-are easy to second-guess, and the alternate that remains a manual edit.
+## Why the reference stack instead of the b12x fork
 
-## The long-prefill clip is set by the root-fix R8 clause
+The 1.x recipe depended on a public b12x image built on an earlier vLLM
+development line, plus a set of source-overlay kits (admission, trim,
+tokenizer escape, chunked-prefill controls, other patches) layered on top. The
+reference project (`spark-ds41f`) moves to canonical vLLM 0.35 with TileLang
+kernels, DSpark adaptive verification, a coherent memory-guard system and a
+single launch schema. On the full long-context shape it was about 1.5× / 2.2× /
+3.4× faster than the b12x release at 1 / 4 / 8 streams, with quality parity and
+more headroom, and it removes the need to maintain the overlay kits.
 
-The shipped profile records `--long-prefill-token-threshold 1024`. The
-root-fix kit's R8 priority-chunk clause raises the running-pass clip for
-requests at priority<=0 (the default untagged request and higher) to
-`VLLM_DS41_BOOST_CHUNK_TOKENS` (4096); the 2048 step budget then bounds it.
-The literal 1024 binds explicitly batch-prioritized requests
-(`X-Vllm-Priority >= 1`). To make the 1024 clip bind for ordinary traffic,
-set the boost chunk to 1024; that is a different serving posture and needs
-its own measurements. The earlier one-slot threshold comparison (the
-2048-vs-1024 table) predates the two-slot, boost-on, R8 stack and is kept in
-[Benchmarks](BENCHMARKS.md) only as history.
+## Why a layer, not a fork
 
-## DSpark k=3 with 12 sequences is the default
+The reference already owns the engine, image build, shape schema, launch
+lifecycle, guards and reference tests. The recipe only needs to pin the model,
+the 1M/16-sequence shape, the 4K kernel path, the guards and the external
+surface. A layer keeps the upstream upgrade path direct and avoids carrying a
+second copy of vLLM and its patches. The reference commit and vLLM pin are
+recorded; a reader can reproduce the exact engine.
 
-The shipped profile pairs DSpark k=3 with `MAX_NUM_SEQS=12`. In the
-depth-dial measurements the pair buys roughly 10–15% more aggregate at 4–8
-concurrent streams and holds single-stream prose about flat, while counting-
-or repetition-style single-stream work loses roughly a quarter to a third.
-That is the trade this recipe takes; k=5 with 8 sequences is the documented
-counting-oriented alternate, not a second shipped mode. See
-[Architecture](ARCHITECTURE.md#speculative-decode-the-shipped-default-and-the-depth-dial).
+## Why the full 1M shape on the 4 KiB kernel
 
-## The root fix is on
+The reference's default 1M triangle uses the 64 KiB kernel and the memory-saver
+module; its 4 KiB path is a smaller context by default. The 4 KiB kernel is the
+stock DGX OS path and needs no kernel-profile or memory-saver change, so the
+recipe keeps the full 1M context and 16 sequences on the stock kernel by
+overriding the kernel fields and the full sizing. The cost is a tighter memory
+margin, paid for with the 3 GiB startup and 2 GiB steady guards and the
+one-worker tokenizer setting.
 
-The stale-prefill reservation class is a real long-session failure mode: a
-client disconnect during a deep prefill could leave a short request unable
-to win a turn for minutes while the lane looked healthy. Its R8
-priority-chunk input is 4096; with the 2048 step budget, the running-pass
-clip for default-priority requests is the step budget rather than the
-literal 1024 threshold (see above). Apart from that threshold interaction,
-the settle path is inert on healthy traffic; `DS41_ROOTFIX=0` is the stock
-scheduler.
+## Why one renderer tokenizer worker
 
-## No API key, no TLS in the process
+On the five simultaneous 1M request wave, more than one renderer worker
+exceeded the 2 GiB steady guard during tokenization. One worker bounds the
+tokenizer's memory peak while keeping the decode and prefill throughput; the
+price is lower tokenizer parallelism on many short prompts, which is not the
+serving shape here. The concurrency gate is what fixes this setting.
 
-The engine listens on a management LAN under `--network host`. The recipe
-keeps the listener simple and puts authentication/TLS in a reverse proxy when
-exposure goes beyond that LAN. The wrappers and validation assume direct
-access; a built-in key would require every gate, client example and curl to
-carry it, for a service that is already expected to sit behind a proxy.
+## Why these aliases
 
-## Sparknet is optional and off
+`uncensored` is the first/stock name; `main` is the stable client alias carried
+from earlier releases; `deepseek-v4.1-flash` is the model name used by the
+reference-style probes. Keeping all three on the same checkpoint lets old
+clients, generic clients and reference tools point at one deployment.
 
-The one-shot transport is a real decode gain when armed, but it needs a
-self-built fenced NCCL `.so` and a per-pair topology step. The default boot
-must work on stock PYNCCL; the transport is an opt-in arm, documented in
-[`ARCHITECTURE.md`](ARCHITECTURE.md).
+## Why the MoonMath checkpoint
 
-## The mHC prefill tile is wired on
+The 1214 MoonMath build is an abliterated community build of the 1214
+architecture; it is the default checkpoint of 1.26.0 and stays the default in
+2.0.0 so the weights are not a second variable. The upstream 1214 base remains
+a drop-in; the delta manifest and splice tool let a site with the base rebuild
+the MoonMath checkpoint without fetching all shards.
 
-The kit changes only the mHC prefill projection's tiling; at the shipped
-2048 step the fallback tile otherwise runs. v1.25.0 installs the kit after
-the boot gate with `DS41_MHC_TILE=1`; the golden test runs the image's own
-tuning predicates with the expected patched state, and the shape check
-requires the patched state. Set `DS41_MHC_TILE=0` to run the stock fallback.
-The projection-only measurement is recorded in the kit's README. The older
-"manual only" status was true through v1.24.0; it is not current.
+## What was not used
 
-## The front-door admission gate is on
-
-A new generation request is held while the API server's `MemAvailable` is
-below 1200 MiB, polled every 250 ms in async sleeps, up to 180 s, and then
-admitted. It never refuses, does not delay `/health` or `/metrics`, and
-fails open if `/proc/meminfo` is unreadable. The shipped profile sets
-`DS41_ADMIT=1`; set `DS41_ADMIT=0` to leave the stock app and prove the
-middleware absent. `MemAvailable` is used only as a coarse low-water
-trigger; the valve's true headroom is the Normal-zone free-minus-min reading,
-and the boot probe uses its own reclaimable-memory formula. This gate is
-distinct from the scheduler's long-prefill admission threshold.
-
-## Adaptive verification is off
-
-It passed its gates but pays a memory cost and gains only at c8 (~+11%);
-single-stream and memory are the shipped priorities. Off by default.
-
-## The indexer logits budget stays at the engine default
-
-`VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=512` is the image default, not a lane-only
-delta. 1024 was validated but reverted for headroom; leave it alone unless
-your context/posture is different.
-
-## KV is 4.8 GiB at the 2048 step
-
-The pool is sized to keep the box interactive under a large reservation, not
-to maximize token count. The step budget is the memory lever; the KV
-reservation and the step budget are a pair.
-
-## The image is digest-pinned
-
-The tag can move; the digest cannot. The boot gate then pins the
-engine-critical files, because runtime kits patch the image after the pull.
-A newer nightly is not adopted until the gate and the carding pass.
+- **64 KiB kernel + memory saver** — not needed on the stock 4 KiB path; the
+  layer records the 4 KiB kernel and disables the memory-saver requirement.
+- **admission middleware, idle trim, tokenizer escape and old chunk controls**
+  — the reference stack's own memory guards and scheduler replace them; no
+  source overlay is loaded.
+- **a separate registry image** — none is published for the reference; the
+  layer builds locally and checks content identity.
+- **smaller KV pool to raise headroom** — the margin is host-available memory,
+  not the KV pool; the long-context concurrency gate passed at the full pool.

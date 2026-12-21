@@ -1,52 +1,74 @@
-# Image and kernel audit
+# Image and upstream provenance
 
-The recipe pins one image because the boot gate is built around its exact
-engine bytes. This page records what was checked before deciding not to move
-the pin.
+## Reference pin
 
-## Current pin
+| item | value |
+|---|---|
+| project | [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) |
+| commit | `cba3ceef871fff45c754eecf157fbbf11ce24943` |
+| release | `spark-ds41f:1214` |
+| upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1` |
+| patches | 24 thin seam patches carried by the reference |
+| kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
+| license | Apache-2.0 (reference and vLLM) |
 
-`eugr/spark-vllm-b12x:nightly-20261015`,
-digest `sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595`.
-It carries vLLM `0.1.dev21830+g8244d1c44` (0.31.0 lineage), torch 2.11 and the
-b12x kernel set.
+The layer does not rebuild vLLM itself. It inherits the reference's image
+build, labels and runtime; the only image-affecting change is the layer's
+`config/serving-reference-1m-4k.local.json`, which selects the model, shape,
+kernel and serve arguments but does not add source patches.
 
-## The newer b12x tag did not move the source
+## Build
 
-A later b12x tag (`nightly-20261102`) exists, but it bakes the **same vLLM commit**
-(`8244d1c44`) with newer packaging. A desk diff of the two tags found no
-engine-source delta the recipe can use; the tag date is a packaging date, not
-a source update. The pin therefore stays until a tag changes the vLLM commit
-or the b12x kernel set.
+The reference builds a local image on the head from the pinned checkout:
 
-The sibling non-b12x line ships daily; the b12x line has no tag after
-`nightly-20261102`. That is a maintenance risk to watch, not yet a reason to move.
+```sh
+bin/spark build prepare
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json build image --apply
+bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster sync --apply
+```
 
-## What was checked upstream
+`build prepare` resolves the reference's pinned source and build context;
+`build image --apply` runs the native build on the head; `cluster sync
+--apply` distributes the resulting image and checkout to the two workers. The
+image is named `spark-ds41f:1214`. It is **not** published to a registry;
+there is no pullable digest for 2.0.0. A node's `docker image inspect` ID
+therefore depends on the node's Docker store: the image IDs can differ between
+nodes even when the content is identical.
 
-- **vLLM 0.34** — the transferable items largely map to what this recipe
-  already carries: the DSpark MTP-buffer half of #63996 is the MTPBUF2 kit;
-  #65030 vision packing is small at the measured 96% image-cache hit rate;
-  #65413 is an unused extensible path. Not a speed boot on its own.
-- **FlashInfer SM121 wave** (late Nov to early Dec: inline-CSF defaults,
-  W4A8 micro-token threshold, Bf16 GEMV streaming, SM121 MXFP8 tuning,
-  lagged-TMA mHC/norm, RoCE addend fusion, a VRAM leak fix) targets this
-  lane's ops, but no wheel newer than the image's was published. It is a
-  source-build experiment, not a drop-in.
-- **`gb10-wfe-waits`** — spin-thread parking on GB10; measured on a different
-  2×TP2 workload at lower wall power and lower temperature, decode within
-  noise. A power/thermal experiment, not a throughput claim.
-- **GB10 allocation guard** — an `LD_PRELOAD` reserve turns the unkillable
-  allocator wedge into a clean OOM. Reliability only; it does not address the
-  API-server growth.
-- **ForeSpark** — public vLLM scheduler code, a long-term c8+ scheduler
-  project, not a flag.
-- **Upstream's 3-node recipe** — see
-  [`BENCHMARKS.md`](BENCHMARKS.md#upstreams-own-3-node-recipe).
+The reference's content checks compare the root filesystem layer list, the
+runtime configuration and the vLLM source tree across nodes, not the local
+image ID. A content mismatch is a real difference; an image-ID difference on an
+imported or locally built image is not, by itself, a content difference.
 
-## Preference rule
+## Why no registry pin
 
-If a later tag bakes any of the shipped kits into the engine, the kit is
-removed rather than stacked. Until then the image is pinned by digest and the
-runtime kits are the only way to carry the fixes; the boot gate makes a
-silent image move fail loudly.
+The previous 1.x release pinned a public b12x image tag and digest because the
+b12x project published one. The reference project builds `spark-ds41f:1214`
+locally from its pinned source; there is no registry image to pin. The
+reference's build and content checks replace the registry digest as the
+identity check. If a site chooses to publish or mirror the built image, re-check
+the reference's content identity after the import; do not substitute an image
+ID check for the content check.
+
+## Build prerequisites
+
+The reference's build expects:
+
+- DGX OS / driver / CUDA matching the reference release's requirements;
+- Docker with the NVIDIA runtime;
+- enough disk for the build context and image (the reference's setup guide
+  gives the current minimum);
+- network access only for the source/model fetch during the build; the run
+  itself reads the model from local disk.
+
+The build is a native build, not a package pull; allow time for it on first
+use. Once the image content is on all three nodes, later starts reuse it.
+
+## Old 1.x image
+
+The 1.x path used `eugr/spark-vllm-b12x:nightly-20261015`, a public b12x image
+built on an earlier vLLM development lineage. It remains referenced by the
+historical `config/cluster.env` and `launch/` files but is not used by 2.0.0.
+The two image lineages are not interchangeable: the 2.0.0 reference stack has
+its own DSpark adaptive verification, TileLang kernels, memory guards and
+launch schema.

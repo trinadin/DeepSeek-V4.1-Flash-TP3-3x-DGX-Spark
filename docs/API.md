@@ -1,85 +1,80 @@
-# API examples
+# API
 
-The engine speaks the OpenAI-compatible API on `:8600`. There is no API key
-and no TLS in the process; treat it as a management-LAN service or put a
-proxy in front. `SERVED_MODEL_NAME` is `main` in the shipped config.
+The reference serves an OpenAI-compatible HTTP API on the head at port `8600`.
+The endpoint is not authenticated; place it behind the site's own gateway if it
+is exposed beyond a trusted network.
 
-## Models
+## Discovery and health
+
+| endpoint | use |
+|---|---|
+| `GET /health` | process health; 200 when the API process is up |
+| `GET /v1/models` | served model IDs and context metadata |
+| `GET /metrics` | Prometheus metrics, including KV capacity and concurrency |
+| `POST /v1/chat/completions` | chat completion |
+| `POST /tokenize` | tokenizer check used by the live protocol |
 
 ```sh
-curl -s http://HEAD_IP:8600/v1/models
+curl -s http://spark-head:8600/health
+curl -s http://spark-head:8600/v1/models
+curl -s http://spark-head:8600/metrics | grep -E 'kv_cache_|num_requests'
 ```
 
-The payload lists the served alias(es). Use the exact `id` in requests.
+`/v1/models` returns three entries for the same checkpoint:
 
-## Chat, non-streaming
+- `uncensored` — the stock name, first in the alias list;
+- `main` — the stable alias carried from earlier releases;
+- `deepseek-v4.1-flash` — the model name used by the reference-style probes.
+
+The JSON context length is `1048576` for the entry.
+
+## Chat
 
 ```sh
-curl -s http://HEAD_IP:8600/v1/chat/completions \
+curl -s http://spark-head:8600/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"main","messages":[{"role":"user","content":"Reply with the single word: ready"}],"max_tokens":8,"temperature":0}'
+  -d '{
+    "model": "main",
+    "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+    "max_tokens": 32,
+    "temperature": 0,
+    "chat_template_kwargs": {"thinking": false}
+  }'
 ```
 
-`temperature: 0` is the deterministic path used by the gates. A short reply
-returns `finish_reason: "stop"`; a capped reply returns `"length"`.
+- **Thinking.** The reference's default is thinking on; the thinking content is
+  returned in the `reasoning` field on the message (some clients expose it as
+  `reasoning_content`). Streaming emits reasoning deltas before content. For a
+  short exact answer, either turn thinking off with the template kwargs or give
+  the request enough `max_tokens` for the reasoning plus the answer. A 32-token
+  budget often finishes inside reasoning and shows no content.
+- **Sampling.** The launch override sets the defaults to `temperature: 1.0` and
+  `top_p: 1.0`; pass explicit values for deterministic or greedy runs. The
+  determinism gate used a constrained prompt and repeated requests.
+- **Limits.** `max_model_len` is 1,048,576; `max_num_seqs` is 16. The KV budget
+  is 5.27 GB (5,485,052 tokens), so five full-1M requests fit with margin. The
+  layer sets `--max-num-batched-tokens 6144` and one renderer tokenizer thread.
+- **Tools.** The reference enables the DeepSeek V4.1 tool-call parser and auto
+  tool choice; `tool_calls` and `finish_reason` follow the OpenAI shape. The
+  recipe's validation includes a 14-check capability battery and a live
+  protocol check; it is not an exhaustive tool-schema test.
+- **Images.** The reference config keeps `--limit-mm-per-prompt {"image":67}`
+  and `--mm-processor-cache-gb 0`. The published 2.0.0 validation is text-only;
+  vision is carried by the reference config but not re-tested here.
 
-## Chat, streaming (SSE)
+## Metrics
 
-```sh
-curl -N http://HEAD_IP:8600/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"main","messages":[{"role":"user","content":"Count from 1 to 20."}],"max_tokens":64,"temperature":0,"stream":true}'
-```
+The fields used by the validation are `kv_cache_size_tokens` (5,485,052) and
+`kv_cache_max_concurrency` (~5.23). The engine also exposes the standard vLLM
+request, queue and token counters. A guard stop on a rank makes `/health` fail;
+`/metrics` may be unreachable at the same time. Check both endpoints and the
+container state when diagnosing a failed request.
 
-Each event is `data: {...}`; the terminal event is `data: [DONE]`. Parse
-`choices[0].delta.content` (and `reasoning_content` when the parser emits it)
-until the terminal event.
+## Errors
 
-## Tool calls
-
-```sh
-curl -s http://HEAD_IP:8600/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"main","messages":[{"role":"user","content":"What is the weather in Dallas? Use the weather tool."}],"tools":[{"type":"function","function":{"name":"weather","description":"Current weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}],"tool_choice":"auto","max_tokens":128,"temperature":0}'
-```
-
-The response carries `choices[0].message.tool_calls`; the `TOOL_CALL_PARSER`
-is `deepseek_v41`, so the model's tool syntax is parsed into that field. A
-tool result can be sent back as a `role: "tool"` message with the matching
-`tool_call_id`.
-
-## Vision
-
-```sh
-curl -s http://HEAD_IP:8600/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"main","messages":[{"role":"user","content":[{"type":"text","text":"Describe this image."},{"type":"image_url","image_url":{"url":"data:image/png;base64,<BASE64>"}}]}],"max_tokens":128,"temperature":0}'
-```
-
-The image cap is 1024 (`LIMIT_MM`), with an image-cache ceiling of 0.5 GiB
-per process; a larger image is processed without caching, never refused.
-The prompt must contain the image token/placeholder expected by the
-processor; the model's own template inserts it for the standard content
-array. Vision counting drifts at large batch sizes.
-
-## Reasoning content
-
-`REASONING_PARSER=deepseek_v41` strips the model's reasoning wrapper into
-`choices[0].message.reasoning_content`; the visible answer is
-`choices[0].message.content`. Both fields can be present; clients should
-render `content` and treat `reasoning_content` as optional.
-
-## Errors and limits
-
-- HTTP 400 for malformed JSON or an unknown model id.
-- HTTP 500 for an engine-side failure; check `logs head`.
-- The context window is `CTX=1048576`; a request whose prompt plus
-  `max_tokens` exceeds it is rejected rather than silently truncated.
-- `MAX_NUM_SEQS=12` is a live-sequence cap; excess requests wait, they are
-  not rejected.
-- A new generation request can also be held at the API server's front door
-  for up to 180 s while `MemAvailable` is below 1200 MiB (the shipped
-  admission gate); it is a delay, not a rejection. `/health` and `/metrics`
-  still answer during a hold.
-- `/health` is liveness; a 200 does not prove generation. `/metrics` carries
-  the scheduler counters.
+The reference returns the usual HTTP statuses: 400 for a malformed request,
+404 for an unknown model ID, 422 for a schema error where applicable, and 5xx
+when the engine process is unavailable or the request exceeds a runtime limit.
+A request whose prompt exceeds the 1M context fails at admission; split or
+shorten it. A request stopped by the memory guard appears as a connection error
+or 5xx, with the guard line in the node's journal.
