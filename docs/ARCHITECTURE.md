@@ -48,7 +48,7 @@ parts that define this serving posture:
   reference's values.
 - **Kernel and guards** — the stock 4 KiB kernel path instead of the 64 KiB +
   memory-saver path: the layer sets the kernel release, page size 4096 and
-  `memory_saver_required: false`. On each node the reference installs a 3 GiB
+  `memory_saver_required: false`. On each node the reference installs a 2 GiB
   startup memguard and a 1 GiB steady memguard with a 2 GiB warning line. The
   2 GiB steady line of 2.0.0 was too high for normal four-request bursts; the
   1 GiB steady / 2 GiB warning pair keeps a kill line below a normal burst and

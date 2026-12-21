@@ -108,8 +108,8 @@ restored the 1.x admission, trim and valve. If a rank is killed:
 - A 1M prompt needs a `max_tokens` large enough for the model's reasoning plus
   the answer; 32 tokens often ends inside the thinking block. The answer may be
   in `reasoning` rather than `content` when thinking is on.
-- A request that arrives when MemAvailable is below the admission floor (1,500
-  MiB, between the 1 GiB kill and the 2 GiB warning lines) is held in the event
+- A request that arrives when MemAvailable is below the admission floor (2,000
+  MiB, the 2 GiB warning line) is held in the event
   loop, not refused; it proceeds when the floor is reached or after 180 s. The
   layer logs `held a request ... ms` (throttled). `/health` and `/metrics`
   answer during the hold. A very long hold is a signal that the node is under

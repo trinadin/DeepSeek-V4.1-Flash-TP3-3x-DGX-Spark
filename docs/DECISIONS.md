@@ -2,10 +2,10 @@
 
 ## v2.2.0 — 64 sequences, memory hardened at the cap
 
-The 64-sequence cap was a shortcut, not a shape limit. v2.2.0 serves 64
+The 16-sequence cap was a shortcut, not a shape limit. v2.2.0 serves 64
 sequences at the same 6,144-token batch, 1M context and 5.27 GB KV pool, with a
 sparse 17-size CUDA graph ladder to 384 rows. c16/c32/c64 measured about
-595/800/1,050 tok/s while c1/c4/c8 stayed within about 1% of the 64-sequence
+595/800/1,050 tok/s while c1/c4/c8 stayed within about 1% of the 16-sequence
 run. 64 is the bootable cap: 80–224 sequences and a 16,384 batch dipped to
 about 1.5–2.1 GiB at the 2 GiB startup guard. Memory hardening at the cap:
 trim ceiling 64 and forced interval 60 s, admission floor 2,000 MiB (the
@@ -16,7 +16,7 @@ trims at 16 and 64, API RSS ~2.2 GiB and no engine OOM or kill. A fused
 all-reduce+RMSNorm pass was neutral/+1% and unstable at c64; a 16,384 batch
 fails startup; both were removed. The rest of this page records the 2.1.0
 memory design where it still applies; the values above supersede the old
-64-sequence/1,500-floor/1,000-valve/3 GiB-startup numbers.
+16-sequence/1,500-floor/1,000-valve/3 GiB-startup numbers.
 
 
 ## Why the reference stack instead of the b12x fork
@@ -67,7 +67,7 @@ had no 2 GiB hard kill; it tolerated a much lower true-headroom floor.
 For v2.2.0 the startup guard is **2 GiB**: it must exceed the 1 GiB steady
 guard, and the 64-sequence startup transient needs that floor (80–224 seqs and
 a 16,384 batch dipped to about 1.5–2.1 GiB at startup). On the earlier
-64-sequence shape 3 GiB was enough; the higher-concurrency shape required the
+16-sequence shape 3 GiB was enough; the higher-concurrency shape required the
 lower startup floor. The steady guard is **1 GiB**, below the four-request
 event and close to the 1.x tolerance, with the reference's native **2 GiB
 warning line** above it. The warning line restores the early signal the 1.x
@@ -86,7 +86,7 @@ margin:
   refuses) is the 1.x pause above the guard. It sits at the 2 GiB warning line (above the
   1 GiB kill). In the earlier memory-layer validation it was armed but did not
   hold any request because available memory stayed above its floor; the
-  64-sequence run crossed it (six warnings, six readings below 2,000 MiB) and
+  64-sequence run crossed it (six warnings below the 2 GiB line) and
   no hold was logged. It is a safety net, not the measured fix; the earlier
   1.95 GiB low was below the 2,000 MiB floor.
 - **API-server trim** (`DS41_TRIM=1`, idle 30 s, forced every 60 s at ≤64

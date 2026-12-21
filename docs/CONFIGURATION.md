@@ -147,8 +147,7 @@ normal four-request burst; the 1 GiB line is below that event and close to the
 1.x true-headroom tolerance, while the warning line restores an early signal
 without a kill. The validation's `MemAvailable` trough was about 2.3 GiB,
 above the warning line; the 64-sequence run is tighter (six warnings, four drops,
-lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The 2,000 MiB admission floor was crossed in the 64-sequence run (six warnings;
-no hold was logged).
+lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The 2,000 MiB admission floor was crossed in the 64-sequence run (six warnings at the 2 GiB line; two readings below 2,000 MiB; no hold was logged).
 
 The kernel, guards, warning line and memory layer are independent controls:
 lowering the KV pool does not raise the memory margin. The reference's 64 KiB
@@ -164,7 +163,7 @@ The arm sets the layer switches explicitly, and the layer's code defaults match 
   2 GiB warning line, above the 1 GiB kill line. The hold uses `asyncio.sleep`
   in the event loop; `/health`, `/metrics` and the model list are never held;
   a request is never refused. The earlier 1.95 GiB low was below this floor;
-  in the 64-sequence run six readings were below 2,000 MiB and no hold was
+  in the 64-sequence run six warnings were below the 2 GiB line and no hold was
   logged, so it is a last-resort pause, not a brake on those bursts.
 - `DS41_TRIM=1`, idle after 30 s (3 × 10 s polls), forced every 60 s while at
   most 64 requests run. It is a no-op on allocators without `malloc_trim`.
