@@ -1,6 +1,6 @@
 # Benchmarks
 
-The new-arm numbers below are from the 2.1.0 memory-layer validation run on
+The 2.1.0 numbers below are from the memory-layer validation run on
 three DGX Spark GB10 nodes (stock 4 KiB kernel, 200G RoCE triangle), measured
 through a direct loopback connection to the serving port. The previous-release
 baseline and the reference comparison come from the paired baseline window run
@@ -100,3 +100,17 @@ The recipe does not ship the benchmark harnesses; the numbers above are
 reported so that a reader can compare a re-run against a known posture. A
 different prompt distribution, thinking setting, transport or sampling will
 move the numbers.
+
+## 2.2.0 concurrency and memory run
+
+The 64-sequence run measured about **595 / 800 / 1,050 tok/s at 16 / 32 / 64
+streams**, with c1/c4/c8 ~70/~225/~400 unchanged within about 1% of the
+16-sequence run. A single 1M-context request (~1.04M prompt + 512 generated,
+cold) measured about **72–77 tok/s** and a **~170 s** first token (~6.1K prefill
+tok/s). Quality gates: V1 14/14, V2/V3 PASS, live protocol, NaN; 4×200K 4/4,
+5×1M 5/5, 16×335K 16/16; no engine OOM or guard kill. Memory: six 2 GiB warning
+entries, four valve drops (lowest true headroom about 660 MiB; about 1.5 GiB
+recovered), forced trims at 16 and 64 running, API RSS about 2.2 GiB. The
+64-sequence cap and 16,384 batch were startup-memory-limited (about 1.5–2.1
+GiB at the 2 GiB startup guard). The MMLU/determinism and official-suite
+103/0/31 evidence is carried from the same image/model on the earlier run.

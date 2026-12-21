@@ -76,14 +76,14 @@ systemctl --user is-active mem-floor-valve.service
 ```
 
 The unit reads true headroom (Normal-zone free pages minus the kernel reserve)
-and, below `FLOOR_MIB=1000`, calls the helper under `sudo -n`. The serving user
+and, below `FLOOR_MIB=1400`, calls the helper under `sudo -n`. The serving user
 needs permission to run `/usr/local/sbin/vm-drop-caches` without a prompt; if
 it is missing, the valve logs `RECLAIM FAILED` and keeps polling. Change the
 floor with a drop-in (not by editing the installed unit):
 
 ```ini
 [Service]
-Environment=FLOOR_MIB=1000
+Environment=FLOOR_MIB=1400
 ```
 
 The valve is independent of the reference's guard units: `cluster stop` does
@@ -105,7 +105,7 @@ bin/spark --cluster-config "$PROFILE" \
   differs; `--replace` replaces the profile's own stopped container. Both are
   safe on a fresh start.
 - `cluster start` checks the kernel, fabric, cabling, image, model and guards,
-  installs the **3 GiB startup** memguard on each node, launches the three
+  installs the **2 GiB startup** memguard on each node, launches the three
   ranks, waits for API/JIT readiness and switches to the **1 GiB steady**
   guard with the **2 GiB warning line**. In the memory-layer validation,
   `API ready` appeared at about 80 s and `/v1/models` passed at about two
@@ -132,7 +132,7 @@ Expected: health 200; `/v1/models` contains `uncensored`, `main` and
 `kv_cache_max_concurrency` about 5.23; container running; the container log
 shows `[ds41layer] admission armed` and `[ds41layer] trim armed`; the valve unit
 is active on the head. `cluster start` prints the `API ready` and
-`cluster ready` lines and the per-node memguard lines: `startup ... 3 GiB`,
+`cluster ready` lines and the per-node memguard lines: `startup ... 2 GiB`,
 `steady ... 1 GiB`, `warn line 2 GiB`. The engine's own log carries Uvicorn's
 `Application startup complete.` line followed by request logs, not an
 `API ready` line.
@@ -154,7 +154,7 @@ start command again (include `--replace` so a stopped container is replaced).
 
 ## Reboots and guards
 
-The reference installs a 3 GiB startup guard and a 1 GiB steady guard with a
+The reference installs a 2 GiB startup guard and a 1 GiB steady guard with a
 2 GiB warning line on every node. A guard stop kills the rank; the recipe has
 no automatic restore daemon, so after a node reboot, a guard stop or a manual
 stop, run `cluster start` again. The guards are systemd units on the nodes;

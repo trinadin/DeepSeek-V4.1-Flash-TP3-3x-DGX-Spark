@@ -53,19 +53,21 @@ the pinned image; change it only if the image's Python minor version changes.
 | variable | default | meaning |
 |---|---|---|
 | `DS41_ADMIT` | `1` | front-door admission on/off |
-| `DS41_ADMIT_FLOOR_MIB` | `1500` | hold new generation requests below this MemAvailable (MiB) |
+| `DS41_ADMIT_FLOOR_MIB` | `2000` | hold new generation requests below this MemAvailable (MiB); the recipe config sets 2,000 |
 | `DS41_ADMIT_MAX_WAIT_S` | `180` | longest hold; the request then proceeds even below the floor |
 | `DS41_ADMIT_POLL_MS` | `250` | poll interval while held |
 | `DS41_TRIM` | `1` | API-server trim on/off |
-| `DS41_TRIM_FORCE_S` | `120` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run |
-| `DS41_TRIM_FORCE_MAX_RUNNING` | `2` | running-request ceiling for a forced trim |
+| `DS41_TRIM_FORCE_S` | `60` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run |
+| `DS41_TRIM_FORCE_MAX_RUNNING` | `64` | running-request ceiling for a forced trim |
 | `DS41_TRIM_POLL_S` | `10` | trim thread poll interval |
 | `DS41_TRIM_IDLE_POLLS` | `3` | quiet polls before an idle trim |
 | `DS41_TRIM_LOG_MIN_MIB` | `8` | minimum idle trim return worth a log line |
 | `DS41_TRIM_FORCE_LOG_MIN_MIB` | `1` | minimum forced trim return worth a log line |
 
-The defaults match the published arm. Lower `DS41_ADMIT_FLOOR_MIB` only above
-the steady memguard line; the floor is a pause, not a kill.
+The code defaults match the recipe env (2,000 / 60 / 64). Lower
+`DS41_ADMIT_FLOOR_MIB` only above the steady memguard line; the floor is a
+pause, not a kill. The 64-sequence run logged six 2 GiB warnings and four
+valve drops while trims continued at 16 and 64 running; no OOM or kill.
 
 ## Test
 

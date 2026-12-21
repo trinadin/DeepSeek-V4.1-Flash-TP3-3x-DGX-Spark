@@ -34,7 +34,7 @@ ExecStart=/bin/bash %h/.local/lib/ds41/mem-floor-valve.sh
 Restart=always
 RestartSec=15
 # The floor is in MiB of true headroom (Normal zone pages free − min).
-Environment=FLOOR_MIB=1000
+Environment=FLOOR_MIB=1400
 
 [Install]
 WantedBy=default.target

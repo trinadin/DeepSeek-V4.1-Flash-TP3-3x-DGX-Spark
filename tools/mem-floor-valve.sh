@@ -40,7 +40,7 @@
 # does nothing it cannot record: it stops rather than run without its log.
 #
 # Settings (environment variables; the defaults are the shipped values):
-#   FLOOR_MIB=1000                          drop below this much true headroom
+#   FLOOR_MIB=1400                          drop below this much true headroom
 #   INTERVAL=10                             seconds between readings
 #   MIN_GAP=30                              the wait after a drop that recovered
 #                                           at least MIN_DROPPABLE_MIB
@@ -57,7 +57,7 @@
 #   VALVE_LIB_ONLY=1 (when sourced) define the functions without running
 set -u -o pipefail
 
-FLOOR_MIB="${FLOOR_MIB:-1000}"
+FLOOR_MIB="${FLOOR_MIB:-1400}"
 INTERVAL="${INTERVAL:-10}"
 MIN_GAP="${MIN_GAP:-30}"
 MAX_GAP="${MAX_GAP:-600}"

@@ -51,7 +51,7 @@ curl -s http://spark-head:8600/v1/chat/completions \
 - **Sampling.** The launch override sets the defaults to `temperature: 1.0` and
   `top_p: 1.0`; pass explicit values for deterministic or greedy runs. The
   determinism gate used a constrained prompt and repeated requests.
-- **Limits.** `max_model_len` is 1,048,576; `max_num_seqs` is 16. The KV budget
+- **Limits.** `max_model_len` is 1,048,576; `max_num_seqs` is 64. The KV budget
   is 5.27 GB (5,485,052 tokens), so five full-1M requests fit with margin. The
   layer sets `--max-num-batched-tokens 6144` and one renderer tokenizer thread.
 - **Tools.** The reference enables the DeepSeek V4.1 tool-call parser and auto

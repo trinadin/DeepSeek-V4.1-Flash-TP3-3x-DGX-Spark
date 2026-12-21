@@ -1,5 +1,24 @@
 # Decisions
 
+## v2.2.0 — 64 sequences, memory hardened at the cap
+
+The 64-sequence cap was a shortcut, not a shape limit. v2.2.0 serves 64
+sequences at the same 6,144-token batch, 1M context and 5.27 GB KV pool, with a
+sparse 17-size CUDA graph ladder to 384 rows. c16/c32/c64 measured about
+595/800/1,050 tok/s while c1/c4/c8 stayed within about 1% of the 64-sequence
+run. 64 is the bootable cap: 80–224 sequences and a 16,384 batch dipped to
+about 1.5–2.1 GiB at the 2 GiB startup guard. Memory hardening at the cap:
+trim ceiling 64 and forced interval 60 s, admission floor 2,000 MiB (the
+warning line), valve floor 1,400 MiB, startup guard 2 GiB (it must exceed the
+1 GiB steady guard; steady 1 GiB and warn 2 GiB unchanged). The 64-seq run saw
+six warnings, four valve drops (lowest true ~660 MiB; ~1.5 GiB recovered),
+trims at 16 and 64, API RSS ~2.2 GiB and no engine OOM or kill. A fused
+all-reduce+RMSNorm pass was neutral/+1% and unstable at c64; a 16,384 batch
+fails startup; both were removed. The rest of this page records the 2.1.0
+memory design where it still applies; the values above supersede the old
+64-sequence/1,500-floor/1,000-valve/3 GiB-startup numbers.
+
+
 ## Why the reference stack instead of the b12x fork
 
 The 1.x recipe depended on a public b12x image built on an earlier vLLM
@@ -15,7 +34,7 @@ more headroom, and it removes the need to maintain the overlay source kits.
 
 The reference already owns the engine, image build, shape schema, launch
 lifecycle, guards and reference tests. The recipe only needs to pin the model,
-the 1M/16-sequence shape, the 4K kernel path, the guards and warning line, the
+the 1M/64-sequence shape, the 4K kernel path, the guards and warning line, the
 memory layer, the external surface and the valve. A layer keeps the upstream
 upgrade path direct and avoids carrying a second copy of vLLM and its patches.
 The reference commit and vLLM pin are recorded; a reader can reproduce the
@@ -32,10 +51,10 @@ on **standard Spark** — stock 4 KiB `7.0.0-1027-nvidia`, driver
 `580.196.07`, no memory saver, no MOK — and closes the memory gap with the
 reference's non-surgery pieces and the restored 1.x engineering instead.
 The reference's own 4 KiB profile is a smaller shape (shorter context, fewer
-sequences, smaller KV); the full 1M/16-sequence/5.27 GB-KV combination here is
+sequences, smaller KV); the full 1M/64-sequence/5.27 GB-KV combination here is
 the qualification this recipe makes on the stock kernel.
 
-## Why 3 GiB startup / 1 GiB steady + 2 GiB warning
+## Why 2 GiB startup / 1 GiB steady + 2 GiB warning
 
 The 2.0.0 layer used the reference's 3 GiB startup / 2 GiB steady pair. That
 was calibrated to the five-1M battery, whose trough was about 2.1 GiB, not to
@@ -45,15 +64,17 @@ the container while the kernel and KV pool were healthy. The kill level was
 about 1.95 GiB, about 52 MiB under the line. The 1.x recipe
 had no 2 GiB hard kill; it tolerated a much lower true-headroom floor.
 
-The startup guard stays 3 GiB: on the 4 KiB full shape, 5 GiB killed at about
-4.9 GiB and 4 GiB killed at about 3.6 GiB during the earlier guard ladder; 3 GiB
-passed. The steady guard moves to **1 GiB**, below the four-request event and
-close to the 1.x tolerance, with the reference's native **2 GiB warning line**
-above it. The warning line restores the early signal the 1.x guard had and
-never delays or replaces the kill. The memory-layer validation's worst
-available-memory trough was about 2.3 GiB, above the warning line; no warning
-or kill was logged. True headroom dipped to about 0.7 GiB, where the valve
-dropped clean cache and recovered about 1.3 GiB.
+For v2.2.0 the startup guard is **2 GiB**: it must exceed the 1 GiB steady
+guard, and the 64-sequence startup transient needs that floor (80–224 seqs and
+a 16,384 batch dipped to about 1.5–2.1 GiB at startup). On the earlier
+64-sequence shape 3 GiB was enough; the higher-concurrency shape required the
+lower startup floor. The steady guard is **1 GiB**, below the four-request
+event and close to the 1.x tolerance, with the reference's native **2 GiB
+warning line** above it. The warning line restores the early signal the 1.x
+guard had and never delays or replaces the kill. The earlier memory-layer run
+trough was about 2.3 GiB; the 64-sequence run logged six 2 GiB warnings and
+four valve drops (lowest true headroom about 660 MiB; about 1.5 GiB recovered)
+without an engine OOM or kill.
 
 ## Why restore the 1.x memory layer and valve
 
@@ -61,13 +82,14 @@ The guard re-base removes the false 2 GiB kill; the layer and valve restore the
 1.x behaviours that kept the API server and page cache from consuming the
 margin:
 
-- **Front-door admission** (`DS41_ADMIT=1`, floor 1,500 MiB, async waits, never
-  refuses) is the 1.x pause above the guard. It sits between the 1 GiB kill
-  line and the 2 GiB warning line. In the memory-layer validation it was armed
-  but did not hold any request because available memory stayed above its
-  floor; it is a safety net, not the measured fix, and the 2.0.0 low of
-  1.95 GiB would also have been above the floor.
-- **API-server trim** (`DS41_TRIM=1`, idle 30 s, forced every 120 s at ≤2
+- **Front-door admission** (`DS41_ADMIT=1`, floor 2,000 MiB, async waits, never
+  refuses) is the 1.x pause above the guard. It sits at the 2 GiB warning line (above the
+  1 GiB kill). In the earlier memory-layer validation it was armed but did not
+  hold any request because available memory stayed above its floor; the
+  64-sequence run crossed it (six warnings, six readings below 2,000 MiB) and
+  no hold was logged. It is a safety net, not the measured fix; the earlier
+  1.95 GiB low was below the 2,000 MiB floor.
+- **API-server trim** (`DS41_TRIM=1`, idle 30 s, forced every 60 s at ≤64
   running) returned about 570 MiB over six forced trims in the memory-layer
   validation, at a few to about 250 MiB each and under 20 ms per call. API
   RSS was about 1.4 GiB before the tests and 1.8 GiB after concurrency; the
@@ -75,7 +97,7 @@ margin:
   trend — the returned pages are the measured win. The old 1.x kit had
   returned about 112–115 MiB per forced trim; the mechanism is the same
   `malloc_trim(0)`.
-- **Page-cache valve** (head user unit, 1,000 MiB true-headroom floor) drops
+- **Page-cache valve** (head user unit, 1,400 MiB true-headroom floor) drops
   only clean cache and reclaimable slab when true headroom is low. In the
   memory-layer validation it tripped at about 0.7 GiB true headroom and
   recovered about 1.3 GiB. It is not a kill line and it cannot reclaim process

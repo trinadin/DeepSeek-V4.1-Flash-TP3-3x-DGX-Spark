@@ -421,13 +421,13 @@ check "'refuses to start' does not accept a valve that merely cannot run (a synt
 PROG_VALVE=""
 
 rc="$(prog -- --status)"; expect "--status: exit 0"                       "$rc" "0"
-expect "  prints exactly the reading and the decision"        "$(cat "$TMP/prog/out")" "true headroom 1300 MiB (floor 1000); clean file pages 940 MiB, mapped in total 1690 MiB, shared memory 820 MiB -> WAIT:headroom-ok"
+expect "  prints exactly the reading and the decision"        "$(cat "$TMP/prog/out")" "true headroom 1300 MiB (floor 1400); clean file pages 940 MiB, mapped in total 1690 MiB, shared memory 820 MiB -> DROP"
 [ ! -e "$TMP/prog/state" ]; check "  and writes nothing (no state directory)" $? "a state directory was created"
 rc="$(prog FLOOR_MIB=2000 -- --status)"
 expect "  the same reading against a higher floor would drop"  "$(cat "$TMP/prog/out")" "true headroom 1300 MiB (floor 2000); clean file pages 940 MiB, mapped in total 1690 MiB, shared memory 820 MiB -> DROP"
 printf '%s\n' 'MemTotal: 1 kB' > "$TMP/procless"
 rc="$(prog VALVE_ZONEINFO="$TMP/procless" VALVE_MEMINFO="$TMP/procless" -- --status)"
-expect "  with nothing to read it says UNREADABLE, in the same format, and decides nothing" "$(cat "$TMP/prog/out")" "true headroom UNREADABLE MiB (floor 1000); clean file pages UNREADABLE MiB, mapped in total UNREADABLE MiB, shared memory UNREADABLE MiB -> WAIT:unreadable"
+expect "  with nothing to read it says UNREADABLE, in the same format, and decides nothing" "$(cat "$TMP/prog/out")" "true headroom UNREADABLE MiB (floor 1400); clean file pages UNREADABLE MiB, mapped in total UNREADABLE MiB, shared memory UNREADABLE MiB -> WAIT:unreadable"
 
 rc="$(prog -- --unknown)";                 expect "an unknown argument: usage, exit 2"                    "$rc" "2"
 rc="$(prog -- --status extra)";            expect "an extra argument after --status: usage, exit 2"     "$rc" "2"
@@ -435,7 +435,7 @@ rc="$(prog VALVE_LIB_ONLY=1 --)";          expect "executed (not sourced) with V
 [ ! -e "$TMP/prog/state" ];                check "  without starting the loop"        $? "a state directory was created"
 [ ! -f "$TMP/prog/reclaim.calls" ];        check "  and without calling the helper"  $? "the helper was called"
 
-rc="$(prog --)";                           expect "with nothing else to do it starts its loop (ended here by the alarm)" "$rc" "142"
+rc="$(prog FLOOR_MIB=1300 --)";               expect "with nothing else to do it starts its loop (ended here by the alarm)" "$rc" "142"
 grep -q "^$(printf '%s' "$CSV_HEADER" | sed 's/[][\.*^$/]/\\&/g')\$" "$TMP/prog/state/mem-floor.csv"
 check "  and takes readings, into a CSV with this layout's header" $? "header: $(head -n 1 "$TMP/prog/state/mem-floor.csv")"
 [ "$(grep -vc '^utc,\|^# ' "$TMP/prog/state/mem-floor.csv")" -ge 1 ]; check "  at least one reading was written" $? "no data rows"

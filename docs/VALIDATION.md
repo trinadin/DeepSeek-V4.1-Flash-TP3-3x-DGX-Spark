@@ -1,5 +1,23 @@
 # Validation
 
+## 2.2.0 — 64-sequence concurrency and memory hardening
+
+The 2.2.0 gate was declared before the run and graded from its files on the box.
+It re-ran the boot/identity/guards/layer/valve checks, c1/c4/c8 (3 reps), a
+c16/c32/c64 ladder (3 reps), the 1M decode-depth probe, the live protocol, V1,
+V2/V3, NaN, 4×200K, 5×1M, 16×335K, the memory recorder, guard journal, valve
+log, layer trims/holds and container health. Results: boot rc 0; 64 seqs and a
+384-row graph ladder active; c1/c4/c8 within about 1% of the 16-sequence run;
+c16/c32/c64 about **595/800/1,050 tok/s**; 1M decode about **72–77 tok/s** at a
+~170 s first token; V1 14/14, V2/V3 PASS, protocol true, NaN PASS; 4/4, 5/5,
+16/16 long-context; no engine OOM or memguard kill. Memory: six 2 GiB warnings,
+four valve drops (min true ~660 MiB; ~1.5 GiB recovered), trims at 16 and 64
+running, API RSS ~2.2 GiB. A 16,384 batch and a fused all-reduce pass were tried
+and not adopted (startup and a c64 copy-draft shape mismatch respectively).
+MMLU/determinism and the official suite 103/0/31 are carried from the earlier
+run on the same image and model (the decode shape changed).
+
+
 The 2.1.0 memory-layer gate was declared before the run and graded from the
 run's records. The reference adoption run established the engine-level gates on
 the same image, model and engine arguments; the memory-layer run re-ran the

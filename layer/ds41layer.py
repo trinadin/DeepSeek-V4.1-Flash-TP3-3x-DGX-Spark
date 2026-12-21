@@ -14,9 +14,9 @@ Neither touches the engine, the scheduler, the KV pool or the tokenizer. Both ar
 fail-open: a broken hook or an unreadable /proc/meminfo must not stop a boot or fail a
 request. It is loaded by a .pth file in the image's site-packages; only PID 1 arms it.
 
-Switches (environment): DS41_TRIM=1, DS41_TRIM_FORCE_S=120,
-DS41_TRIM_FORCE_MAX_RUNNING=2, DS41_TRIM_POLL_S=10, DS41_TRIM_IDLE_POLLS=3;
-DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=1500, DS41_ADMIT_MAX_WAIT_S=180,
+Switches (environment): DS41_TRIM=1, DS41_TRIM_FORCE_S=60,
+DS41_TRIM_FORCE_MAX_RUNNING=64, DS41_TRIM_POLL_S=10, DS41_TRIM_IDLE_POLLS=3;
+DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=2000, DS41_ADMIT_MAX_WAIT_S=180,
 DS41_ADMIT_POLL_MS=250. DS41_LAYER_TEST=1 allows the unit test to exercise the
 hook without PID 1; DS41_LAYER_NO_APP=1 skips importing vLLM in the unit test.
 """
@@ -33,13 +33,13 @@ import time
 TRIM_ENABLED = os.environ.get("DS41_TRIM", "1") not in ("0", "false", "no", "")
 TRIM_POLL_S = float(os.environ.get("DS41_TRIM_POLL_S", "10"))
 TRIM_IDLE_POLLS = int(os.environ.get("DS41_TRIM_IDLE_POLLS", "3"))
-TRIM_FORCE_S = float(os.environ.get("DS41_TRIM_FORCE_S", "120"))
-TRIM_FORCE_MAX_RUNNING = int(os.environ.get("DS41_TRIM_FORCE_MAX_RUNNING", "2"))
+TRIM_FORCE_S = float(os.environ.get("DS41_TRIM_FORCE_S", "60"))
+TRIM_FORCE_MAX_RUNNING = int(os.environ.get("DS41_TRIM_FORCE_MAX_RUNNING", "64"))
 TRIM_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_LOG_MIN_MIB", "8"))
 TRIM_FORCE_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_FORCE_LOG_MIN_MIB", "1"))
 
 ADMIT_ENABLED = os.environ.get("DS41_ADMIT", "1") not in ("0", "false", "no", "")
-ADMIT_FLOOR_MIB = float(os.environ.get("DS41_ADMIT_FLOOR_MIB", "1500"))
+ADMIT_FLOOR_MIB = float(os.environ.get("DS41_ADMIT_FLOOR_MIB", "2000"))
 ADMIT_MAX_WAIT_S = float(os.environ.get("DS41_ADMIT_MAX_WAIT_S", "180"))
 ADMIT_POLL_S = float(os.environ.get("DS41_ADMIT_POLL_MS", "250")) / 1000.0
 ADMIT_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses")

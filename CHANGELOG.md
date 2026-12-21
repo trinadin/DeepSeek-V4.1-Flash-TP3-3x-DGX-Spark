@@ -4,6 +4,28 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.2.0 — 64-sequence concurrency and memory hardening at the cap)**
+  — the reference stack stays on the stock 4 KiB kernel and driver, with no
+  kernel, driver, swap, THP or MOK change. `max_num_seqs` moves **16 → 64**,
+  with a sparse 17-size CUDA graph ladder ending at 384 rows; the batch stays
+  6,144 and the KV pool is unchanged (1M context). A 64-sequence run measured
+  about **600 / 800 / 1,050 tok/s at 16 / 32 / 64 streams**, with c1/c4/c8
+  (~70 / ~225 / ~400) within about 1% of the 16-sequence run. A single
+  1M-context decode measured about **72–77 tok/s** at a ~170 s cold first
+  token (~6.1K prefill tok/s). Memory hardening moves the trim ceiling 2 → 64
+  and the forced interval 120 → 60 s, the admission floor 1500 → 2,000 MiB
+  (the 2 GiB warning line), the page-cache valve 1,000 → 1,400 MiB true
+  headroom, and the startup guard 3 → 2 GiB (startup must exceed the 1 GiB
+  steady guard; this is the maximum bootable 64-sequence cap). The run logged
+  six 2 GiB warning entries, four valve drops (lowest true headroom ~660 MiB;
+  ~1.5 GiB recovered), trims at 16 and 64 running, API RSS ~2.2 GiB, and no
+  engine OOM or guard kill. V1 14/14, V2/V3 PASS, live protocol, NaN, 4×200K
+  4/4, 5×1M 5/5 and 16×335K 16/16 passed. 80/96/128/224-sequence shapes and a
+  16,384 batch were startup-limited (about 1.5–2.1 GiB at the 2 GiB
+  startup guard); a fused all-reduce+RMSNorm compilation pass was neutral to
+  +1% and unstable at 64, and was removed. The engine, model, container,
+  port, aliases and 4 KiB posture are unchanged.
+
 - **2026-12 (v2.1.0 — memory fix on standard Spark: guard re-base, restored
   1.x memory layer and valve; 1.x files pruned)** — the reference stack stays
   on the stock 4 KiB kernel (`7.0.0-1027-nvidia`) and driver, with no kernel,
