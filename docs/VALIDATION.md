@@ -33,7 +33,7 @@ rounded; the full price method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 | capability | 14/14 checks | pass |
 | regression | quality comparison and refusal/empty check | pass; refusal 0.0, empty 0.0 |
 | NaN | sampled NaN gate | pass |
-| four-request burst | four concurrent ~200K-token prompts, secret check | 4/4; MemAvailable trough ~2.9 GiB; no guard warning/kill; no OOM |
+| four-request burst | four concurrent ~200K-token prompts, secret check | 4/4; MemAvailable trough ~2.8 GiB; no guard warning/kill; no OOM |
 | concurrency | five simultaneous full-1M requests; sixteen simultaneous ~335K requests | 5/5, 16/16 |
 | memory | head `MemAvailable` recorder; guard journal; valve log; post-test tail | MemAvailable trough ~2.3 GiB; true headroom dipped to ~0.7 GiB and the valve recovered ~1.3 GiB; no guard warning or kill; no OOM; engine alive |
 | memory layer | admission armed; trim armed; trims; holds; valve | armed via wrapper; 6 forced trims, ~570 MiB total; admission held 0 requests; valve active and logged one drop at ~0.7 GiB true headroom |
@@ -71,7 +71,7 @@ other engine-level gates are unchanged by the memory layer and guard.
 - **Four-request burst.** Four concurrent prompts of about 200K tokens — the
   request shape of normal multi-request traffic — each carry a random secret;
   every secret must be found and no request may fail. Its available-memory
-  trough was about 2.9 GiB. It tests the request shape, not the old low point:
+  trough was about 2.8 GiB. It tests the request shape, not the old low point:
   the 2.0.0 incident's 1.95 GiB available was a low-memory event, and the
   lowest memory-layer reading was about 2.3 GiB in the five-1M wave, above the old 2 GiB
   line. The 1 GiB kill re-base is the direct threshold fix for that event;
@@ -132,7 +132,7 @@ other engine-level gates are unchanged by the memory layer and guard.
   trim and valve did the measured memory work and the guard re-base removed
   the old 2 GiB kill. The hold path is unit-tested; the wrapper path was
   exercised by every request. The 4×200K burst's available-memory trough was
-  about 2.9 GiB, so it did not reproduce the 2.0.0 low point; the lowest memory-layer
+  about 2.8 GiB, so it did not reproduce the 2.0.0 low point; the lowest memory-layer
   reading was about 2.3 GiB in the 5×1M wave, above the old 2 GiB line. The
   incident's 1.95 GiB low is below the 1 GiB kill and above the 1.5 GiB
   admission floor; the guard re-base is the direct fix.

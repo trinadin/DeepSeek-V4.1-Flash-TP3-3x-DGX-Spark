@@ -96,7 +96,7 @@ The reference's default is eight renderer tokenizer workers. On this 4 KiB
 full shape, earlier tests with eight and with two workers exhausted the margin
 during the five-simultaneous-1M wave (killed at roughly 1.5 GiB headroom under
 the then-2 GiB guard); one worker passed the same wave at about 2.2 GiB and the
-memory-layer validation held about 2.4 GiB. One worker keeps
+memory-layer validation held about 2.3 GiB available. One worker keeps
 the tokenizer peak bounded and the price at reference parity (about 1.00× at
 c1/c4/c8 in the memory-layer run), so there is no throughput gap to close by
 raising it. Eight workers were not retested under the new 1 GiB guard; the

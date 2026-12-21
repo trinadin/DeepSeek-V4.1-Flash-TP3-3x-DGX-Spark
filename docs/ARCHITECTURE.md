@@ -53,8 +53,9 @@ parts that define this serving posture:
   2 GiB steady line of 2.0.0 was too high for normal four-request bursts; the
   1 GiB steady / 2 GiB warning pair keeps a kill line below a normal burst and
   an early warning line where the old guard used to kill.
-- **Memory layer** — `layer/` is a `.pth`-loaded site hook in the API server
-  process (PID 1 only). It restores the 1.x front-door admission (floor
+- **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
+  container: admission on the API server, trim also in the worker containers'
+  PID 1. It restores the 1.x front-door admission (floor
   1,500 MiB, async waits, never refuses) and the API-server `malloc_trim`
   (idle 30 s, forced every 120 s while at most two requests run). It adds no
   source patch, no engine change and no host change; it is fail-open.

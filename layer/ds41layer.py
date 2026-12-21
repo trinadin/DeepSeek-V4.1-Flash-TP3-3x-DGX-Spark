@@ -1,6 +1,6 @@
 """Memory layer for the reference serving stack: front-door admission and front-end trim.
 
-Two small protections run only in the API server process (PID 1 in the container):
+Two small protections run only in PID 1 of each container (admission on the API server; trim also in the worker containers' PID 1):
 
 * Admission holds a new generation request while MemAvailable is below the floor. It
   waits in short async sleeps and never refuses; /health, /metrics and the model list

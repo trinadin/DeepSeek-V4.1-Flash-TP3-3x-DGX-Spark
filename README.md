@@ -47,8 +47,9 @@ and is not used here.
   is below that event and close to the 1.x true-headroom tolerance, and the
   warning line restores the early signal without a kill.
 - **Memory layer restored.** The 1.x front-door admission and API-server trim
-  are back as one small `.pth` site hook (`layer/`), loaded only by the API
-  server process. Admission holds a new generation request below its floor
+  are back as one small `.pth` site hook (`layer/`), loaded in PID 1 of each
+  container: admission on the API server, trim also in the worker containers'
+  PID 1. Admission holds a new generation request below its floor
   (1,500 MiB) and never refuses; `/health` and `/metrics` pass. Trim returns
   glibc-freed pages on idle and at a bounded interval beside traffic. Both are
   fail-open and add no source patch to the reference.
@@ -267,7 +268,7 @@ and rollback.
   They are a safety net between the 1 GiB kill and the 2 GiB warning; the
   measured work was the 1 GiB kill re-base, six trims and the valve. The
   four-request ~200K burst tests request shape, not the old low point; its
-  available-memory trough was about 2.9 GiB. The lowest available reading was
+  available-memory trough was about 2.8 GiB. The lowest available reading was
   about 2.3 GiB in the five-1M wave, above the old 2 GiB line.
 - One renderer tokenizer worker: raising it can raise the tokenizer memory
   peak on the five-request wave; the published validation covers one worker.

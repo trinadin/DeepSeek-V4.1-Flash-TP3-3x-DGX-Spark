@@ -34,18 +34,19 @@ from the engine/kernel move, not from lowering the served shape.
 ## Long context and concurrency
 
 - **Sequential 1M needles** — three prompts at about 1.04M prompt tokens;
-  all three secrets found; walls about 84–157 s.
+  all three secrets found; walls about 84–157 s (carried from the reference
+  adoption run; not re-run in the memory-layer validation).
 - **Five simultaneous full-1M requests** — 5/5 secrets found; walls about
-  86–411 s.
+  146–473 s in the memory-layer validation.
 - **Sixteen simultaneous ~335K requests** — 16/16 secrets found; walls about
-  31–395 s.
+  31–399 s in the memory-layer validation.
 - **KV capacity** — 5,485,052 tokens at the 1M context, 5.23× one full request.
 - **Memory** — in the 2.1.0 memory-layer run the head recorder took about 240
   samples of `MemAvailable`; the trough was about **2.3 GiB**, above the 2 GiB
   warning line. Before the tests, after the four-request burst, after 5×1M,
   after 16×335K and after the full battery the head read roughly 3.9, 3.8,
   3.6, 3.6 and 3.6 GiB available. The 4×200K burst's own trough was about
-  2.9 GiB. No guard warning, no guard kill and no OOM; the engine was alive at
+  2.8 GiB. No guard warning, no guard kill and no OOM; the engine was alive at
   the end. Six forced API-server trims returned about half a gigabyte in
   total; at about 0.7 GiB true headroom the valve dropped clean cache and
   recovered about 1.3 GiB. The earlier reference-adoption run (no layer,

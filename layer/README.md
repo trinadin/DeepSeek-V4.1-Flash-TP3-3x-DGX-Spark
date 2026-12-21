@@ -31,8 +31,9 @@ tokenizer.
   idle trim. Renderer/worker child processes load the module but do nothing.
   Both are fail-open: a broken hook, missing `malloc_trim`, unreadable
   `/proc/meminfo` or unavailable metrics cannot stop a boot or cause a
-  refusal. One log line each at arm time, then one line per trim or held
-  request.
+  refusal. One log line each at arm time, then one line per logged trim or
+  held request; idle trims and trims below the log thresholds are silent, and
+  hold lines are throttled.
 
 ## Mount
 
