@@ -4,6 +4,25 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.2.1 — copy-draft shape guard, worker install and guard cadence)**
+  — a small stability follow-up to v2.2.0. Adaptive verification can choose a
+  zero draft budget and send sampling down a one-token path whose count is
+  padded to the CUDA-graph row count (e.g. 60) while the request mapping has
+  fewer rows (e.g. 58). The TileLang `copy_alloc` kernel shares one request
+  dimension, so the copy-draft inputs now slice count/verified/cut at that
+  boundary; the padded count is kept for the other consumers. The guard is
+  installed after fork in workers, with a worker-PID-1 role watcher, so the
+  API server and EngineCore do not pay the early TileLang import. The startup
+  guard keeps its 2 GiB line but samples every 30 s (steady stays 1 GiB / 2 s
+  with the 2 GiB warning line) to avoid killing brief graph-capture dips.
+  Shape, model, context, KV, admission 2,000 MiB, trim 60 s/64 and the
+  1,400 MiB valve are unchanged. The guarded run: c1/c4/c8 ~70/~226/~398,
+  c16/c32/c64 ~592/~809/~1,053, 1M decode ~73, V1 14/14, V2/V3, protocol, NaN,
+  4×200K 4/4, 5×1M 5/5, 16×335K 16/16, no engine OOM or memguard kill. A
+  fused all-reduce+RMSNorm pass was neutral under the guard and is not carried.
+  The c64 crash previously attributed to that pass was this latent copy-draft
+  shape bug.
+
 - **2026-12 (v2.2.0 — 64-sequence concurrency and memory hardening at the cap)**
   — the reference stack stays on the stock 4 KiB kernel and driver, with no
   kernel, driver, swap, THP or MOK change. `max_num_seqs` moves **16 → 64**,

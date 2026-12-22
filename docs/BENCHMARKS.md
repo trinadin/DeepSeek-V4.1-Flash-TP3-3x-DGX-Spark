@@ -101,6 +101,15 @@ reported so that a reader can compare a re-run against a known posture. A
 different prompt distribution, thinking setting, transport or sampling will
 move the numbers.
 
+## 2.2.1 guarded copy-draft run
+
+The 2.2.1 stability gate measured c1/c4/c8 about **70/226/398 tok/s** and
+c16/c32/c64 about **592/809/1,053 tok/s**; a single 1M-context decode was
+about **73 tok/s** at a ~169 s first token. V1 14/14, V2/V3 PASS, live
+protocol, NaN, 4×200K 4/4, 5×1M 5/5 and 16×335K 16/16 passed; no engine OOM
+or memguard kill. The c64 gate now completes three repetitions. The numbers
+are rounded; the full price method is above.
+
 ## 2.2.0 concurrency and memory run
 
 The 64-sequence run measured about **595 / 800 / 1,050 tok/s at 16 / 32 / 64

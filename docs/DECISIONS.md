@@ -1,5 +1,19 @@
 # Decisions
 
+## v2.2.1 — copy-draft shape guard and worker install
+
+The copy-draft one-token path could pad `num_sampled` to the CUDA-graph row
+count while the request mapping had fewer rows; the TileLang copy kernel
+requires one request dimension. The boundary guard slices `num_sampled`,
+`verified` and `cut` at `copy_alloc` only, preserving the padded count for
+` sink_merge` and the other consumers. The guard is installed in workers after
+fork, and the worker PID 1 installs it through a role watcher; the API server
+and EngineCore stay free of the early TileLang import. The startup guard
+samples every 30 s (2 GiB line); steady remains 1 GiB / 2 s. The guarded run
+passed all gates including 5×1M and 16×335K; a fused all-reduce+RMSNorm pass
+was neutral and is not carried. This corrects the earlier attribution of the
+c64 crash to that pass.
+
 ## v2.2.0 — 64 sequences, memory hardened at the cap
 
 The 16-sequence cap was a shortcut, not a shape limit. v2.2.0 serves 64

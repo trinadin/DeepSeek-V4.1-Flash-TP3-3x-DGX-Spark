@@ -1,5 +1,22 @@
 # Validation
 
+## 2.2.1 — copy-draft shape guard and guard cadence
+
+The 2.2.1 gate was declared before the run and graded from its files on the box.
+Boot/identity/guards/layer/valve, c1/c4/c8 (3 reps), c16/c32/c64 (3 reps),
+1M decode, live protocol, V1, V2/V3, NaN, 4×200K, 5×1M, 16×335K, guard/valve
+logs and container health all passed. Results: c1/c4/c8 **~70/~226/~398**,
+c16/c32/c64 **~592/~809/~1,053**; 1M decode **~73** (830k target; prompt
+~1.036M; first token ~169 s); V1 14/14, V2/V3 PASS, protocol, NaN; 4×200K 4/4,
+5×1M 5/5, 16×335K 16/16; no engine OOM, no memguard kill, container healthy.
+The copy-slice guard armed on all three nodes and was active in the head
+worker; the EngineCore was not armed. The guarded run passed 5×1M and 16×335K,
+which had failed on the unguarded memory shape; headroom before the 1M probe
+was ~2.5 GiB. A fused all-reduce+RMSNorm pass was neutral in the guarded
+re-test and is not carried. The earlier "c64 copy-draft shape mismatch" is
+recorded here as a latent copy-draft bug fixed by the boundary guard, not as
+a property of that pass.
+
 ## 2.2.0 — 64-sequence concurrency and memory hardening
 
 The 2.2.0 gate was declared before the run and graded from its files on the box.

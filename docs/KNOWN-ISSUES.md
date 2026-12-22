@@ -85,7 +85,20 @@
 - **Reference pin drift.** The layer is pinned to one reference commit and one
   vLLM commit. Updating either is a new validation: rebuild, re-run the suite,
   capability, long-context, concurrency, headroom and price gates.
+## 2.2.1 notes
+
+- The copy-draft boundary guard fixes the latent `copy_alloc` shape failure
+  seen at c64; the 64-sequence shape is stable over three repetitions and
+  5×1M / 16×335K pass with no engine OOM or memguard kill.
+- The startup guard sample interval is 30 s (2 GiB line); a brief graph-capture
+  dip no longer kills a healthy boot. Steady stays at 1 GiB with a 2 GiB
+  warning line and a 2 s sample interval.
+- The 1M prefill (~6.1K tok/s versus a ~17.4K tok/s custom engine) and 1M
+  decode (~73–77 tok/s) gaps remain engine/kernel differences. The fused
+  all-reduce+RMSNorm pass was neutral under the guard and is not carried.
+
 ## 2.2.0 limits
+
 
 - **64 sequences is the bootable cap** with the 2 GiB startup guard. 80, 96,
   128 and 224-seq attempts and a 16,384 batch all dipped to about 1.5–2.1
@@ -96,7 +109,8 @@
   ~17.4K tok/s custom 4-GPU engine; 1M decode is about 72–77 tok/s versus
   ~125 tok/s. Those are kernel/engine differences, not batch/pass switches
   (16,384 batch fails startup; the fused all-reduce+RMSNorm pass was neutral
-  to +1% and crashed at c64 on a TileLang copy-draft shape mismatch).
+  and the c64 crash attributed to it was the latent copy-draft bug fixed in
+  v2.2.1).
 - **Memory is tight at 64**: six 2 GiB warnings and four valve drops occurred
   in the 64-sequence run (lowest true headroom about 660 MiB); no engine OOM
   or kill. The head still has the same 1 GiB steady guard and 2 GiB warning.

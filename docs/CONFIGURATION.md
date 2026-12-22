@@ -79,13 +79,15 @@ fields listed below.
 | `sizing.prefix_cache_retention_interval` | 512 | retained prompt-cache prefix |
 | `host.memguard_gib` | **1** | steady kill line on each node |
 | `host.memguard_warn_gib` | **2** | steady warning line; reports only, never kills |
-| `host.startup_memguard_gib` | 3 | startup guard on each node |
+| `host.startup_memguard_gib` | **2** | startup guard on each node |
+| `host.startup_memguard_interval_seconds` | 30 | startup-guard sample interval (short graph-capture dips are not kills) |
+| `host.memguard_interval_seconds` | 2 | steady-guard sample interval |
 | `host.kernel.release` | `7.0.0-1027-nvidia` | validated stock 4 KiB kernel |
 | `host.kernel.page_size` | 4096 | page size |
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 

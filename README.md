@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v2.2.0.** The engine is the raw upstream vLLM 0.35
+**This README describes v2.2.1.** The engine is the raw upstream vLLM 0.35
 reference (`spark-ds41f:1214`, built from the pinned
 [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f) commit below),
 not the b12x fork used by 1.x. The serving layer keeps the same MoonMath 1214
@@ -45,6 +45,33 @@ kernel-profile, driver, swap, THP or MOK change. The reference's own stronger
 memory option is its 64 KiB kernel + memory-saver path; that is host surgery
 and is not used here.
 
+## What 2.2.1 changes
+
+- **Copy-draft shape guard.** The DSpark copy drafter can take a one-token path
+  (adaptive verification chooses a zero draft budget) where the sampling
+  count is padded to the CUDA-graph row count while the request mapping has
+  fewer rows. The `copy_alloc` kernel requires one shared request dimension;
+  it now slices the per-request count/verified/cut inputs at that boundary.
+  The padded count stays intact for the other consumers, which still expect
+  it. This fixes a latent c64 crash that a fused-pass experiment happened to
+  expose; the guard is installed in the workers after fork (and in worker PID
+  1 through a role watcher), so the API server and EngineCore stay free of the
+  early TileLang import that cost long-run memory margin.
+- **Guard cadence.** The startup guard keeps its 2 GiB line and samples every
+  **30 s**; the steady guard stays at **1 GiB / 2 s** with the 2 GiB warning
+  line. This stops brief graph-capture dips from killing otherwise healthy
+  boots.
+- **Validation.** One guarded run passed all gates: c1/c4/c8
+  **~70 / ~226 / ~398**, c16 **~592**, c32 **~809**, c64 **~1,053**; 1M decode
+  **~73** at a ~169 s first token; V1 14/14, V2/V3 PASS, live protocol, NaN;
+  4×200K 4/4, 5×1M 5/5, 16×335K 16/16; no engine OOM or memguard kill.
+  Memory headroom recovered to the earlier non-guard level; the c64 shape is
+  stable across three repetitions. A fused all-reduce+RMSNorm pass was
+  neutral in a guarded re-test and is not carried in this recipe.
+- **Unchanged.** Reference image, engine, model, 64-sequence / 6,144-batch /
+  384-row graph shape, 1M context, KV pool, admission 2,000 MiB, trim 60 s /
+  ceiling 64, valve 1,400 MiB, kernel/driver and one renderer thread.
+
 ## What 2.2.0 changes
 
 - **Concurrency: 16 → 64 sequences.** The 16-sequence shortcut in the shape
@@ -75,9 +102,11 @@ and is not used here.
   determinism and official-suite evidence is carried from the same image and
   arguments on the earlier run).
 - **Engine levers tried and not adopted.** A fused all-reduce+RMSNorm
-  compilation pass was neutral-to-+1% at c1–c32 but crashed at c64 on a TileLang
-  copy-draft shape mismatch; a 16,384 batch failed startup at ~1.86 GiB. Both
-  were removed; v2.2.0 is the stable 64-sequence/6,144-batch shape above.
+  compilation pass was neutral-to-+1% at c1–c32; the c64 failure in that run
+  was later traced to a latent copy-draft shape bug (fixed in v2.2.1), not the
+  pass. A guarded re-test was neutral, so the pass is not carried. A 16,384
+  batch failed startup at ~1.86 GiB. The 64-sequence/6,144-batch shape above
+  remains the serving shape.
 - **Unchanged.** Reference image, engine, model, KV pool (5.27 GB; 5,485,052
   tokens at 1M), 4 KiB kernel, kernel/driver, swap/THP/MOK settings, one
   renderer tokenizer thread, DSpark k=5 adaptive, container name, port and

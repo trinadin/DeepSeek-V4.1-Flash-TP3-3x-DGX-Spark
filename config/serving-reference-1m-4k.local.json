@@ -13,7 +13,8 @@
       "DS41_TRIM_FORCE_S": "60",
       "DS41_TRIM_FORCE_MAX_RUNNING": "64",
       "DS41_TRIM_POLL_S": "10",
-      "DS41_TRIM_IDLE_POLLS": "3"
+      "DS41_TRIM_IDLE_POLLS": "3",
+      "DS41_COPY_SLICE": "1"
     },
     "model": "v41-flash-1214-moonmath",
     "models": {
@@ -38,7 +39,9 @@
         "release": "7.0.0-1027-nvidia",
         "page_size": 4096,
         "memory_saver_required": false
-      }
+      },
+      "startup_memguard_interval_seconds": 30,
+      "memguard_interval_seconds": 2
     },
     "container": {
       "name": "ds41-flash-tp3",

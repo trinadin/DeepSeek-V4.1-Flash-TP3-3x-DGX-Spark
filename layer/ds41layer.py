@@ -1,6 +1,9 @@
 """Memory layer for the reference serving stack: front-door admission and front-end trim.
 
-Two small protections run only in PID 1 of each container (admission on the API server; trim also in the worker containers' PID 1):
+The memory protections below run only in PID 1 of each container (admission
+on the API server; trim also in the worker containers' PID 1). A small
+copy-slice engine guard is installed by `ds41engine.py` in workers after fork
+and in worker PID 1 through the role watcher:
 
 * Admission holds a new generation request while MemAvailable is below the floor. It
   waits in short async sleeps and never refuses; /health, /metrics and the model list
@@ -14,9 +17,9 @@ Neither touches the engine, the scheduler, the KV pool or the tokenizer. Both ar
 fail-open: a broken hook or an unreadable /proc/meminfo must not stop a boot or fail a
 request. It is loaded by a .pth file in the image's site-packages; only PID 1 arms it.
 
-Switches (environment): DS41_TRIM=1, DS41_TRIM_FORCE_S=60,
-DS41_TRIM_FORCE_MAX_RUNNING=64, DS41_TRIM_POLL_S=10, DS41_TRIM_IDLE_POLLS=3;
-DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=2000, DS41_ADMIT_MAX_WAIT_S=180,
+Switches (environment): DS41_TRIM=1, DS41_TRIM_FORCE_S=120,
+DS41_TRIM_FORCE_MAX_RUNNING=2, DS41_TRIM_POLL_S=10, DS41_TRIM_IDLE_POLLS=3;
+DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=1500, DS41_ADMIT_MAX_WAIT_S=180,
 DS41_ADMIT_POLL_MS=250. DS41_LAYER_TEST=1 allows the unit test to exercise the
 hook without PID 1; DS41_LAYER_NO_APP=1 skips importing vLLM in the unit test.
 """
@@ -33,13 +36,13 @@ import time
 TRIM_ENABLED = os.environ.get("DS41_TRIM", "1") not in ("0", "false", "no", "")
 TRIM_POLL_S = float(os.environ.get("DS41_TRIM_POLL_S", "10"))
 TRIM_IDLE_POLLS = int(os.environ.get("DS41_TRIM_IDLE_POLLS", "3"))
-TRIM_FORCE_S = float(os.environ.get("DS41_TRIM_FORCE_S", "60"))
-TRIM_FORCE_MAX_RUNNING = int(os.environ.get("DS41_TRIM_FORCE_MAX_RUNNING", "64"))
+TRIM_FORCE_S = float(os.environ.get("DS41_TRIM_FORCE_S", "120"))
+TRIM_FORCE_MAX_RUNNING = int(os.environ.get("DS41_TRIM_FORCE_MAX_RUNNING", "2"))
 TRIM_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_LOG_MIN_MIB", "8"))
 TRIM_FORCE_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_FORCE_LOG_MIN_MIB", "1"))
 
 ADMIT_ENABLED = os.environ.get("DS41_ADMIT", "1") not in ("0", "false", "no", "")
-ADMIT_FLOOR_MIB = float(os.environ.get("DS41_ADMIT_FLOOR_MIB", "2000"))
+ADMIT_FLOOR_MIB = float(os.environ.get("DS41_ADMIT_FLOOR_MIB", "1500"))
 ADMIT_MAX_WAIT_S = float(os.environ.get("DS41_ADMIT_MAX_WAIT_S", "180"))
 ADMIT_POLL_S = float(os.environ.get("DS41_ADMIT_POLL_MS", "250")) / 1000.0
 ADMIT_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses")
@@ -302,7 +305,75 @@ def patch_build_app() -> bool:
     return True
 
 
+def _pid1_is_worker() -> bool:
+    """/proc/1/cmdline role check for worker nodes.
+
+    On the head PID 1 is `vllm serve` (API server, must stay tilelang-free).
+    On worker nodes the Worker_TP process itself is container PID 1; the
+    watcher below handles it once vLLM sets the process title.
+    """
+    try:
+        with open("/proc/1/cmdline", "rb") as fh:
+            return "Worker_TP" in fh.read().decode("utf-8", "ignore")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+
+def _start_pid1_role_watch() -> None:
+    """Install the copy guard in Worker_TP PID 1 once vLLM sets its title.
+
+    At site-import time the worker's /proc/1/cmdline is not yet VLLM::Worker_TP
+    (our post-boot check sees it, the early role check does not).  Poll briefly:
+    Worker nodes become Worker_TP and install; the head API server stays
+    `vllm serve` and exits the watcher without importing tilelang.  (The head
+    worker and EngineCore are non-PID1 and use after-fork as before.)
+    """
+    import threading
+    import time
+
+    def _watch() -> None:
+        for _ in range(6000):  # 120 s
+            try:
+                with open("/proc/1/cmdline", "rb") as fh:
+                    cmd = fh.read().decode("utf-8", "ignore")
+            except Exception:  # noqa: BLE001
+                cmd = ""
+            if "Worker_TP" in cmd:
+                try:
+                    import ds41engine
+
+                    ds41engine.install()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"PID1 role watcher install failed: {type(exc).__name__}: {exc}")
+                return
+            if "vllm serve" in cmd or "api_server" in cmd:
+                return
+            time.sleep(0.02)
+
+    threading.Thread(target=_watch, name="ds41-pid1-role", daemon=True).start()
+
+
 def main() -> None:
+    # Engine guards are per-interpreter: EngineCore is spawned and workers are
+    # forked from it. Install in every non-PID1 interpreter (and TEST); the
+    # API-server PID 1 does not call copy_alloc and avoids the early tilelang
+    # import that costs startup memory. On worker nodes PID 1 itself is
+    # Worker_TP, so the role watcher below installs there as well.
+    if not TEST and str(os.getpid()) == OWNER_PID:
+        _start_pid1_role_watch()
+    if TEST or str(os.getpid()) != OWNER_PID or _pid1_is_worker():
+        try:
+            import ds41engine
+
+            ds41engine.register_after_fork()
+            # EngineCore is a child of API PID 1; defer its guard install to
+            # the forked worker so EngineCore never imports tilelang.  A
+            # spawned worker (ppid != 1) or a Worker_TP PID 1 installs directly.
+            if TEST or os.getppid() != 1 or _pid1_is_worker():
+                ds41engine.install()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"engine guards not installed: {type(exc).__name__}: {exc}")
     if not TEST and str(os.getpid()) != OWNER_PID:
         return
     if TRIM_ENABLED:
