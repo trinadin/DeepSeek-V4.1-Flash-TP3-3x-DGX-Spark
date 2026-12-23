@@ -5,8 +5,8 @@
 | item | value |
 |---|---|
 | project | [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) |
-| commit | `cba3ceef871fff45c754eecf157fbbf11ce24943` |
-| release | `spark-ds41f:1214` |
+| commit | `4167330a5ed427130c5c40873842bafc83b9b189` |
+| release | `spark-ds41f:1221` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1` |
 | patches | 24 thin seam patches carried by the reference |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
@@ -30,7 +30,7 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster syn
 `build prepare` resolves the reference's pinned source and build context;
 `build image --apply` runs the native build on the head; `cluster sync
 --apply` distributes the resulting image and checkout to the two workers. The
-image is named `spark-ds41f:1214`. It is **not** published to a registry;
+image is named `spark-ds41f:1221`. It is **not** published to a registry;
 there is no pullable digest for 2.1.0. A node's `docker image inspect` ID
 therefore depends on the node's Docker store: the image IDs can differ between
 nodes even when the content is identical.
@@ -43,7 +43,7 @@ imported or locally built image is not, by itself, a content difference.
 ## Why no registry pin
 
 The previous 1.x release pinned a public b12x image tag and digest because the
-b12x project published one. The reference project builds `spark-ds41f:1214`
+b12x project published one. The reference project builds `spark-ds41f:1221`
 locally from its pinned source; there is no registry image to pin. The
 reference's build and content checks replace the registry digest as the
 identity check. If a site chooses to publish or mirror the built image, re-check

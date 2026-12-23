@@ -74,20 +74,20 @@ fields listed below.
 | `snapshot` | `deepseek-v4.1-flash-1214-uncensored-moonmath` | directory name under `{home}/models` on every node |
 | `sizing.max_model_len` | 1048576 | full 1M context |
 | `sizing.max_num_seqs` | 64 | 64 concurrent sequences (the bootable cap at the 2 GiB startup guard) |
-| `sizing.max_num_batched_tokens` | 6144 | batch step for prefill/decode balance |
+| `sizing.max_num_batched_tokens` | 4096 | batch step for prefill/decode balance |
 | `sizing.kv_cache_memory_bytes` | 5268045824 | KV budget; the engine reports 5,485,052 tokens |
 | `sizing.prefix_cache_retention_interval` | 512 | retained prompt-cache prefix |
 | `host.memguard_gib` | **1** | steady kill line on each node |
 | `host.memguard_warn_gib` | **2** | steady warning line; reports only, never kills |
 | `host.startup_memguard_gib` | **2** | startup guard on each node |
 | `host.startup_memguard_interval_seconds` | 30 | startup-guard sample interval (short graph-capture dips are not kills) |
-| `host.memguard_interval_seconds` | 2 | steady-guard sample interval |
+| `host.memguard_interval_seconds` | 30 | steady-guard sample interval |
 | `host.kernel.release` | `7.0.0-1027-nvidia` | validated stock 4 KiB kernel |
 | `host.kernel.page_size` | 4096 | page size |
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_MAX_WAIT_S=180`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2500`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -102,8 +102,8 @@ change:
   earlier releases. Keep the same order unless the clients change.
 - `--port 8600` — the serving port; if it changes, update `deployment.ready_url`
   and every client URL.
-- `--max-model-len 1048576`, `--max-num-seqs 64`, a sparse 17-size `cudagraph_capture_sizes` ladder ending at 384 rows,
-  `--max-num-batched-tokens 6144`, `--kv-cache-memory-bytes 5268045824`,
+- `--max-model-len 1048576`, `--max-num-seqs 64`, a sparse 12-size `cudagraph_capture_sizes` ladder ending at 64 rows,
+  `--max-num-batched-tokens 4096`, `--long-prefill-token-threshold 3072`, `--kv-cache-memory-bytes 5268045824`,
   `--max-parallel-prefills 1` — the shape.
 - `--speculative-config` — DSpark k=5 adaptive verification.
 - `--renderer-num-workers 1` — the tokenizer thread setting. Raising it lets
@@ -149,7 +149,7 @@ normal four-request burst; the 1 GiB line is below that event and close to the
 1.x true-headroom tolerance, while the warning line restores an early signal
 without a kill. The validation's `MemAvailable` trough was about 2.3 GiB,
 above the warning line; the 64-sequence run is tighter (six warnings, four drops,
-lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The 2,000 MiB admission floor was crossed in the 64-sequence run (six warnings at the 2 GiB line; two readings below 2,000 MiB; no hold was logged).
+lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The admission floor is now 2,500 MiB with a 1800 s maximum wait.
 
 The kernel, guards, warning line and memory layer are independent controls:
 lowering the KV pool does not raise the memory margin. The reference's 64 KiB
@@ -159,9 +159,9 @@ standard Spark.
 
 ## Memory layer
 
-The arm sets the layer switches explicitly, and the layer's code defaults match the recipe (2,000 / 60 / 64). In short:
+The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,500 MiB / 1,800 s (trim 60 s / ceiling 64). In short:
 
-- `DS41_ADMIT=1`, floor `2000 MiB`, max wait 180 s, poll 250 ms. The floor sits at the
+- `DS41_ADMIT=1`, floor `2500 MiB`, max wait 1800 s, poll 250 ms. The floor sits at the
   2 GiB warning line, above the 1 GiB kill line. The hold uses `asyncio.sleep`
   in the event loop; `/health`, `/metrics` and the model list are never held;
   a request is never refused. The earlier 1.95 GiB low was below this floor;

@@ -31,7 +31,7 @@ different snapshot name fails the mount or the first serve argument.
 
 ## Image missing or content mismatch
 
-The local build creates `spark-ds41f:1214`; it is not pulled from a registry. If
+The local build creates `spark-ds41f:1221`; it is not pulled from a registry. If
 a node lacks the image, run `build image --apply` on the head and `cluster sync
 --apply`. A content mismatch across nodes is a real failure: rebuild or re-sync
 rather than using an image from a different reference commit or a different
@@ -110,7 +110,7 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   in `reasoning` rather than `content` when thinking is on.
 - A request that arrives when MemAvailable is below the admission floor (2,000
   MiB, the 2 GiB warning line) is held in the event
-  loop, not refused; it proceeds when the floor is reached or after 180 s. The
+  loop, not refused; it proceeds when the floor is reached or after 1800 s. The
   layer logs `held a request ... ms` (throttled). `/health` and `/metrics`
   answer during the hold. A very long hold is a signal that the node is under
   memory pressure; see the guard section.

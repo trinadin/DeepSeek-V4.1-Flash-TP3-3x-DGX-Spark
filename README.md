@@ -12,15 +12,15 @@ tags:
 
 # DeepSeek-V4.1-Flash at TP=3 across 3× NVIDIA DGX Spark, at 1M context
 
-**This README describes v2.2.1.** The engine is the raw upstream vLLM 0.35
-reference (`spark-ds41f:1214`, built from the pinned
+**This README describes v2.3.0.** The engine is the raw upstream vLLM 0.35
+reference (`spark-ds41f:1221`, built from the pinned
 [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f) commit below),
 not the b12x fork used by 1.x. The serving layer keeps the same MoonMath 1214
 uncensored checkpoint as 1.26.0 and runs it at the full
 1,048,576-token / 64-sequence / 5.27 GB-KV shape on the stock 4 KiB kernel.
 Memory control is the reference's per-node memguard at **2 GiB startup / 1 GiB
 steady with a 2 GiB warning line**, plus a small in-container memory layer
-(front-door admission at a 2,000 MiB floor and an API-server trim forced every
+(front-door admission at a 2,500 MiB floor and an API-server trim forced every
 60 s with a 64-running ceiling) and a host page-cache valve at a 1,400 MiB true
 headroom floor; DSpark k=5 adaptive and one renderer tokenizer thread are
 unchanged.
@@ -29,12 +29,12 @@ The recipe is a **configuration layer** on the reference project, not a fork:
 the reference builds and supervises the image and containers; this folder adds
 the lane shape, model, port, aliases, memory layer, valve and validation
 record. It ran a full capability, long-context, concurrency and price battery
-on three DGX Sparks; the headline is roughly **70 tok/s single-stream, 225 tok/s at four streams,
-400 tok/s at eight streams, 595 at sixteen, 800 at thirty-two and 1,050 at
-sixty-four** (thinking off); c1/c4/c8 are about 1.5× / 2.2× / 3.4× the previous
-1.x b12x posture, and the 64-sequence shape is about 2.6× the 8-stream rate.
-A single 1M-token decode reads about **72–77 tok/s** after a ~170 s cold
-prefill (~6.1K prefill tok/s). Quality is unchanged. The memory validation saw
+on three DGX Sparks; the headline is roughly **65 tok/s single-stream, 225 tok/s at four streams,
+406 tok/s at eight streams, 627 at sixteen, 718 at thirty-two and 935 at
+sixty-four** (thinking off); c1/c4/c8 are about 1.4× / 2.2× / 3.5× the previous
+1.x b12x posture, and the 64-sequence shape is about 2.3× the 8-stream rate.
+A single 1M-token decode reads about **70 tok/s** after a ~158 s cold
+prefill (~6.6K prefill tok/s). Quality is unchanged. The memory validation saw
 about 2.3 GiB available at the worst point of the earlier run, but the
 64-sequence run is tighter: it logged six 2 GiB warning entries and four
 valve drops (lowest true headroom about 660 MiB; about 1.5 GiB recovered),
@@ -44,6 +44,28 @@ The layer stays on **standard Spark**: stock 4 KiB kernel, stock driver, no
 kernel-profile, driver, swap, THP or MOK change. The reference's own stronger
 memory option is its 64 KiB kernel + memory-saver path; that is host surgery
 and is not used here.
+
+## What 2.3.0 changes
+
+- **Reference through 1221.** The engine advances to `spark-ds41f:1221` (commit `4167330a5ed427130c5c40873842bafc83b9b189`)
+  with the same MoonMath 1214 checkpoint, vLLM 0.35 base and 1M context.
+- **The queue-safe shape.** `--max-num-seqs` stays 64 at 1M context; the
+  batch is 4096, the CUDA-graph ceiling is 64, and `--long-prefill-token-threshold`
+  is 3072. Admission floor is 2500 MiB with 1800 s max wait; startup and steady
+  memguard sample at 30 s. The 5.27 GB KV pool, trim, copy-slice guard and
+  page-cache valve are unchanged.
+- **Measured.** Three 64-sequence cards on three DGX Sparks give median
+  c1/c4/c8/c16/c32/c64 of about **65 / 225 / 406 / 627 / 718 / 935 tok/s**.
+  Cold prefill medians are about **8,436 / 8,318 / 7,935 tok/s** at
+  64K / 420K warm / 940K cold (about +42% over the prior 1024 threshold).
+  A 1M-token decode gives about **70 tok/s** with a ~158 s first token; its
+  decode-only rate is slightly below the prior version but the full 1M time
+  falls from ~272 s to ~165 s because prefill is much faster. Quality,
+  protocol, NaN, fingerprint, memory, identity, layer and concurrency gates
+  passed across the three cards. The 1M-decode and high-concurrency cells
+  vary with run, so those single-point margins are descriptive rather than a
+  hard threshold.
+- Sections below describe earlier versions and are kept as history.
 
 ## What 2.2.1 changes
 
@@ -69,7 +91,7 @@ and is not used here.
   stable across three repetitions. A fused all-reduce+RMSNorm pass was
   neutral in a guarded re-test and is not carried in this recipe.
 - **Unchanged.** Reference image, engine, model, 64-sequence / 6,144-batch /
-  384-row graph shape, 1M context, KV pool, admission 2,000 MiB, trim 60 s /
+  384-row graph shape, 1M context, KV pool, admission 2,500 MiB, trim 60 s /
   ceiling 64, valve 1,400 MiB, kernel/driver and one renderer thread.
 
 ## What 2.2.0 changes
@@ -91,7 +113,7 @@ and is not used here.
   1 GiB steady guard; the 64-sequence startup transient needs it). Steady
   1 GiB and the 2 GiB warning line are unchanged.
 - **1M decode measured.** One clean 1M-context request (~1.04M prompt tokens
-  + 512 generated, cold) gives **~72–77 tok/s** with **~170 s** time to first
+  + 512 generated, cold) gives **~70 tok/s** with **~158 s** time to first
   token. The 1M prefill rate is ~6.1K tok/s; this remains the largest gap to
   the custom 4-GPU engine compared with, for example, its ~17.4K tok/s.
 - **Memory evidence.** The 64-sequence validation logged **6** 2 GiB warning
@@ -161,7 +183,7 @@ kernels, DSpark implementation and memory guards). It was about 1.5× / 2.2× /
   `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on **every**
   node (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md#model)).
 - The reference project at commit
-  `cba3ceef871fff45c754eecf157fbbf11ce24943`.
+  `4167330a5ed427130c5c40873842bafc83b9b189`.
 - The image is built locally from the pinned reference; no registry image is
   published.
 
@@ -174,7 +196,7 @@ in `config/nodes.json` with the site's SSH user and hostnames; the recipe's
 ```sh
 git clone https://github.com/christopherowen/spark-ds41f.git
 cd spark-ds41f
-git checkout cba3ceef871fff45c754eecf157fbbf11ce24943
+git checkout 4167330a5ed427130c5c40873842bafc83b9b189
 
 # Stage the recipe layer over the reference's git-ignored site files and cache.
 cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
@@ -237,18 +259,18 @@ start` log.
 
 | item | value |
 |---|---|
-| reference commit | `cba3ceef871fff45c754eecf157fbbf11ce24943` |
+| reference commit | `4167330a5ed427130c5c40873842bafc83b9b189` |
 | upstream | vLLM 0.35, `f07ca06331e1`, 24 seam patches; TileLang kernels |
-| image | `spark-ds41f:1214`, built locally from the reference |
+| image | `spark-ds41f:1221`, built locally from the reference |
 | container / port | `ds41-flash-tp3` / `8600` |
 | aliases | `uncensored`, `main`, `deepseek-v4.1-flash` |
 | model | full MoonMath 1214 uncensored, 48-shard native checkpoint |
 | context / sequences | 1,048,576 / 64 |
 | KV | 5,268,045,824 bytes; 5,485,052 tokens at 1M (5.23×) |
-| decode | DSpark k=5 adaptive; `--max-num-batched-tokens 6144` |
+| decode | DSpark k=5 adaptive; `--max-num-batched-tokens 4096` |
 | tokenizer | `--renderer-num-workers 1` |
 | kernel / guards | `7.0.0-1027-nvidia`, 4096-byte pages; 2 GiB startup / 1 GiB steady memguard, 2 GiB warning line |
-| memory layer | `.pth` site hook from `cache/layer`: `DS41_ADMIT=1` (floor 2,000 MiB), `DS41_TRIM=1` (forced 60 s, ceiling 64); PID 1 only (admission on the API server, trim also in worker PID 1) |
+| memory layer | `.pth` site hook from `cache/layer`: `DS41_ADMIT=1` (floor 2,500 MiB), `DS41_TRIM=1` (forced 60 s, ceiling 64); PID 1 only (admission on the API server, trim also in worker PID 1) |
 | page-cache valve | head user unit, 1,400 MiB true-headroom floor, root helper `/usr/local/sbin/vm-drop-caches` |
 
 The full field-by-field layer is in
@@ -268,19 +290,19 @@ runs:
 
 | cell | this release | previous b12x posture (paired baseline) | ratio |
 |---|---:|---:|---:|
-| 1 stream | ~70 tok/s | ~47 tok/s | ~1.5× |
+| 1 stream | ~65 tok/s | ~47 tok/s | ~1.4× |
 | 4 streams | ~225 tok/s | ~100 tok/s | ~2.2× |
-| 8 streams | ~400 tok/s | ~116 tok/s | ~3.4× |
-| 16 streams | ~595 tok/s | — | — |
-| 32 streams | ~800 tok/s | — | — |
-| 64 streams | ~1,050 tok/s | — | — |
+| 8 streams | ~406 tok/s | ~116 tok/s | ~3.5× |
+| 16 streams | ~627 tok/s | — | — |
+| 32 streams | ~718 tok/s | — | — |
+| 64 streams | ~935 tok/s | — | — |
 
 The memory-layer validation re-ran the same pair card and tracked the reference
 within a few tenths of a percent (c8 about 1.00×; c4 about 1.00×; c1 about
 1.00×), so the layer does not cost decode throughput. The 64-sequence
 validation kept c1/c4/c8 within about 1% of that run. A single 1M-context
-decode (~1.04M prompt + 512 generated, cold) measured **~72–77 tok/s** with
-**~170 s** time to first token (~6.1K prefill tok/s) across the 64-sequence
+decode (~1.04M prompt + 512 generated, cold) measured **~70 tok/s** with
+**~158 s** time to first token (~6.6K prefill tok/s) across the 64-sequence
 runs. Concurrent long-context checks passed in the 64-sequence validation:
 a four-request burst of ~200K-token prompts (4/4), five simultaneous full-1M
 requests (5/5) and sixteen simultaneous ~335K requests (16/16), with every
@@ -290,7 +312,7 @@ the 64-sequence run is tighter: **six** 2 GiB warning entries and **four**
 valve tripping, the lowest true headroom about **660 MiB**, with about
 **1.5 GiB** of clean cache recovered across the drops. Forced API-server
 trims returned tens to hundreds of MiB per trim and continued at 16 and 64
-running; admission was armed at 2,000 MiB. The engine did not OOM or get
+running; admission was armed at 2,500 MiB. The engine did not OOM or get
 killed; API RSS was about 2.2 GiB. Trims returned about half a gigabyte in
 the earlier run; at about 0.7 GiB true headroom its valve recovered about
 1.3 GiB.

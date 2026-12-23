@@ -1,11 +1,11 @@
 # Known issues and limits
 
-- **No registry image.** `spark-ds41f:1214` is built locally from the pinned
+- **No registry image.** `spark-ds41f:1221` is built locally from the pinned
   reference; there is no pullable digest. The build is native and can take
   time. Image IDs differ by Docker store even when content matches; use the
   reference content check.
 - **Standard Spark, 4 KiB full shape.** The 4 KiB kernel (`7.0.0-1027-nvidia`,
-  4096-byte pages) with the full 1M / 16-sequence / 5.27 GB-KV combination is
+  4096-byte pages) with the full 1M / 64-sequence / 5.27 GB-KV combination is
   not the reference's release-qualified shape: the reference runs the 1M
   triangle on its 64 KiB + memory-saver path, and its 4 KiB profile is a
   smaller context/sequence shape. This recipe keeps the full shape on the stock
@@ -15,7 +15,7 @@
   kernel `7.0.0-1027-nvidia` with 4096-byte pages. The reference warns on a
   uniform kernel release/page mismatch and refuses a start when the three
   nodes differ in kernel or page size.
-- **Config drift, not a benchmarked shape.** The full 1M / 16-sequence triangle
+- **Config drift, not a benchmarked shape.** The full 1M / 64-sequence triangle
   on the 4 KiB kernel is config drift from the reference's qualified
   `tp3-triangle` profile and prints a qualified-config-drift warning at start.
   `--unqualified-shape` is accepted and harmless, but the layer's overlay
@@ -32,12 +32,11 @@
   2 GiB warning line; a guard stop kills the rank and the deployment is down
   until restarted. The warning line logs only; it does not prevent a kill.
 - **The memory layer is a safety net, not a zero-cost guarantee.** Admission
-  and the 2 GiB warning line were armed but not reached in the published
-  validation (available memory stayed above both). The trim returned about
-  570 MiB over six forced trims; true headroom reached about 0.7 GiB and the
-  valve recovered about 1.3 GiB; the guard re-base is the fix for the old
-  2 GiB false kill at 1.95 GiB. The layer is fail-open; a broken hook or
-  missing metric does not stop service. Admission and warning are wired and
+  and the 2 GiB warning line are armed. In the 64-sequence run six warning
+  entries and four valve drops were logged; true headroom reached about
+  0.7 GiB. The trim returned about 570 MiB over six forced trims; the valve
+  recovered about 1.3 GiB. The layer is fail-open; a broken hook or missing
+  metric does not stop service. Admission and warning are wired and
   unit-tested, not exercised under load.
 - **Page-cache valve is host-side and needs a helper.** It is a user unit on
   the node that runs the API server, with lingering enabled; it is not stopped
@@ -102,7 +101,7 @@
 
 - **64 sequences is the bootable cap** with the 2 GiB startup guard. 80, 96,
   128 and 224-seq attempts and a 16,384 batch all dipped to about 1.5–2.1
-  GiB during startup; 64 seqs / 6,144 batch / 384 graph rows is the measured
+  GiB during startup; 64 seqs / 4,096 batch / 64 graph rows is the measured
   maximum. c64 is still rising, so higher concurrency needs less startup
   graph/model memory, not a larger request cap alone.
 - **1M prefill is the remaining engine gap**: about 6.1K tok/s cold versus a

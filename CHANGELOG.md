@@ -4,6 +4,25 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.3.0 — 1221 reference and queue-safe long-prefill 3072)**
+  — advances the reference to `spark-ds41f:1221` (commit `4167330a`) with
+  the same MoonMath 1214 checkpoint, vLLM 0.35 base, 1M context, 5.27 GB KV
+  pool, trim, copy-slice guard and page-cache valve. The 64-sequence shape
+  now runs `--max-num-batched-tokens 4096`, a 64-row CUDA-graph ceiling and
+  `--long-prefill-token-threshold 3072`; admission floor is 2500 MiB with
+  1800 s max wait and the steady memguard samples every 30 s. Three full
+  cards measured median c1/c4/c8/c16/c32/c64 ~65 / 225 / 406 / 627 / 718 /
+  935 tok/s, and cold prefill ~8,436 / 8,318 / 7,935 tok/s at 64K / 420K
+  warm / 940K cold (about +42% over the prior 1024 threshold). A 1M-token
+  decode measured ~70 tok/s after a ~158 s first token; its decode-only
+  rate is slightly lower than the prior release, while total 1M time is
+  much lower because prefill is faster. Quality, protocol, NaN, fingerprint,
+  memory, identity, layer and concurrency gates passed all three cards.
+  The 1M-decode and top-concurrency cells vary by run, so those margins
+  are reported as measurements rather than hard gates.
+  A graph-384 candidate with batch 4096 failed startup in a new 408-row
+  Engram all-gather; the graph ceiling remains 64 in this release.
+
 - **2026-12 (v2.2.1 — copy-draft shape guard, worker install and guard cadence)**
   — a small stability follow-up to v2.2.0. Adaptive verification can choose a
   zero draft budget and send sampling down a one-token path whose count is

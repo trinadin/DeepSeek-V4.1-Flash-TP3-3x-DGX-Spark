@@ -4,7 +4,7 @@
 
 1. **The reference engine and image build** —
    [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-   at commit `cba3ceef871fff45c754eecf157fbbf11ce24943`. It supplies the
+   at commit `4167330a5ed427130c5c40873842bafc83b9b189`. It supplies the
    `bin/spark` CLI, the `config/cluster.json` shape definitions, the pinned
    vLLM 0.35 source, the TileLang kernels, the DSpark implementation, the
    Docker image build, the per-node memory guards and the tested launch
@@ -20,9 +20,9 @@
 
 | piece | pin |
 |---|---|
-| reference project | `christopherowen/spark-ds41f` at `cba3ceef871fff45c754eecf157fbbf11ce24943` |
+| reference project | `christopherowen/spark-ds41f` at `4167330a5ed427130c5c40873842bafc83b9b189` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 24 thin seam patches |
-| reference release | `spark-ds41f:1214` |
+| reference release | `spark-ds41f:1221` |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | base model | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`, revision `436dfd65` |
 
@@ -39,7 +39,7 @@ parts that define this serving posture:
   carries the directed RoCE peer map: each rank reaches the other two over one
   HCA per peer.
 - **Context and batch** — `max_model_len 1048576`, `max_num_seqs 64`,
-  `max_num_batched_tokens 6144`, `--max-parallel-prefills 1`.
+  `max_num_batched_tokens 4096`, `--max-parallel-prefills 1`.
 - **KV** — 5,268,045,824 bytes of KV budget, which the engine reports as
   **5,485,052 tokens**, 5.23× a full 1M request. Prompt-cache retention is 512
   tokens.
@@ -56,7 +56,7 @@ parts that define this serving posture:
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
   PID 1. It restores the 1.x front-door admission (floor
-  2,000 MiB, async waits, never refuses) and the API-server `malloc_trim`
+  2,500 MiB, async waits, never refuses) and the API-server `malloc_trim`
   (idle 30 s, forced every 60 s while at most 64 requests run). It adds no
   source patch, no engine change and no host change; it is fail-open.
 - **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
@@ -93,8 +93,8 @@ The memory controls form a ladder, from early action to the kill line:
    the validation and recovered about 1.3 GiB.
 2. **Warning line** — MemAvailable below 2 GiB: the memguard logs an early
    warning only; it does not kill.
-3. **Admission** — MemAvailable below 2,000 MiB: hold a new generation request
-   in the event loop until the floor is reached or the 180 s cap expires; never
+3. **Admission** — MemAvailable below 2,500 MiB: hold a new generation request
+   in the event loop until the floor is reached or the 1800 s cap expires; never
    refuses, never holds `/health` or `/metrics`.
 4. **Trim** — during quiet or low-traffic spells, return glibc-freed pages to
    the kernel; six forced trims returned about half a gigabyte in total in the

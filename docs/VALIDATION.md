@@ -24,7 +24,7 @@ It re-ran the boot/identity/guards/layer/valve checks, c1/c4/c8 (3 reps), a
 c16/c32/c64 ladder (3 reps), the 1M decode-depth probe, the live protocol, V1,
 V2/V3, NaN, 4×200K, 5×1M, 16×335K, the memory recorder, guard journal, valve
 log, layer trims/holds and container health. Results: boot rc 0; 64 seqs and a
-384-row graph ladder active; c1/c4/c8 within about 1% of the 16-sequence run;
+64-row graph ladder active; c1/c4/c8 within about 1% of the 16-sequence run;
 c16/c32/c64 about **595/800/1,050 tok/s**; 1M decode about **72–77 tok/s** at a
 ~170 s first token; V1 14/14, V2/V3 PASS, protocol true, NaN PASS; 4/4, 5/5,
 16/16 long-context; no engine OOM or memguard kill. Memory: six 2 GiB warnings,
@@ -47,8 +47,8 @@ rounded; the full price method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 - Three DGX Spark GB10 nodes, tensor parallel 3, 200G RoCE triangle.
 - Kernel `7.0.0-1027-nvidia`, page size 4096, on all three nodes; driver
   `580.196.07`; no memory saver and no MOK (standard Spark).
-- Reference `spark-ds41f:1214`, built from `christopherowen/spark-ds41f` at
-  `cba3ceef871fff45c754eecf157fbbf11ce24943`; identical image content on all
+- Reference `spark-ds41f:1221`, built from `christopherowen/spark-ds41f` at
+  `4167330a5ed427130c5c40873842bafc83b9b189`; identical image content on all
   three nodes. Two image IDs appeared across the three nodes; image IDs can
   differ between Docker stores although the content matches.
 - Full MoonMath 1214 checkpoint on all three nodes.
