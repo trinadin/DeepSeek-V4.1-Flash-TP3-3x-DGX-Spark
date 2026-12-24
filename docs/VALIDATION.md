@@ -1,5 +1,16 @@
 # Validation
 
+## 2.6.0 — waiter-triggered trim and reservation 200
+
+The admission layer adds a waiter-triggered `malloc_trim` (throttled to one
+attempt per 5 s) and lowers `DS41_ADMIT_RESERVE_PER_MIB` 256→200. Full card
+**55/0**: c1/c4/c8/c12/c16/c32/c64 = 64.9 / 225.3 / 410.8 / 527.3 / 648.5 /
+793.6 / 1006.4 tok/s; 1M decode 84.0 tok/s after 158.4 s. After adoption,
+five 410K-token chats at 3204 MiB queued one request (four admitted
+together), min 2243 MiB, no OOM; `/v1/admission` shows `wait_trim_count`
+advancing while waiters exist. An initial trial that added trim alone
+measured 54/1 (c64 .947×, accepted as the same c64 noise) and is superseded.
+
 ## 2.5.0 — hardened admission queue and floor 2000
 
 The admission layer adds FIFO waiting, timeout 503 with Retry-After 5, and

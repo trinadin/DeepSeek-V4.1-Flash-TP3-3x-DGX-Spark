@@ -56,6 +56,8 @@ class AdmissionTests(unittest.TestCase):
         ds41layer._admit_wait_count = 0
         ds41layer._admit_timeout_count = 0
         ds41layer._admit_longest_wait_ms = 0.0
+        ds41layer._trim_wait_count = 0
+        ds41layer._last_wait_trim = 0.0
 
     def tearDown(self):
         ds41layer._avail_mib = self.orig_avail
@@ -66,6 +68,8 @@ class AdmissionTests(unittest.TestCase):
         ds41layer._admit_wait_count = 0
         ds41layer._admit_timeout_count = 0
         ds41layer._admit_longest_wait_ms = 0.0
+        ds41layer._trim_wait_count = 0
+        ds41layer._last_wait_trim = 0.0
 
     def test_room_high_does_not_wait(self):
         ds41layer._avail_mib = lambda: 5000.0
@@ -219,6 +223,46 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
         self.assertEqual(ds41layer._admit_wait_count, 1)
 
+    def test_waiter_triggers_trim_and_rechecks_without_sleeping(self):
+        old_enabled = ds41layer.TRIM_ENABLED
+        old_trim = ds41layer._trim
+        calls = []
+        ds41layer.TRIM_ENABLED = True
+        ds41layer._avail_mib = lambda: 900.0
+
+        def fake_trim():
+            calls.append(1)
+            ds41layer._avail_mib = lambda: 1100.0
+            return 170.0, 2.0
+
+        ds41layer._trim = fake_trim
+        try:
+            admitted, _held = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertTrue(admitted)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(ds41layer._trim_wait_count, 1)
+            self.assertEqual(ds41layer._admitting_inflight_mib, 100.0)
+            ds41layer._release_admit_slot(100.0)
+        finally:
+            ds41layer.TRIM_ENABLED = old_enabled
+            ds41layer._trim = old_trim
+
+    def test_waiter_trim_is_throttled(self):
+        old_enabled = ds41layer.TRIM_ENABLED
+        old_trim = ds41layer._trim
+        calls = []
+        ds41layer.TRIM_ENABLED = True
+        ds41layer._avail_mib = lambda: 900.0
+        ds41layer._trim = lambda: (calls.append(1), (0.0, 0.1))[1]
+        try:
+            admitted, _held = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertFalse(admitted)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(ds41layer._trim_wait_count, 1)
+        finally:
+            ds41layer.TRIM_ENABLED = old_enabled
+            ds41layer._trim = old_trim
+
     def test_admission_state_endpoint_bypasses_queue(self):
         ds41layer._avail_mib = lambda: 5000.0
         app = FakeApp()
@@ -234,7 +278,8 @@ class AdmissionTests(unittest.TestCase):
         body = json.loads(sent[1]["body"])
         for key in ("floor_mib", "reserve_per_mib", "reserve_max_mib",
                     "inflight_reserve_mib", "busy_count", "waiters",
-                    "wait_count", "timeout_count", "longest_wait_ms"):
+                    "wait_count", "timeout_count", "longest_wait_ms",
+                    "wait_trim_count"):
             self.assertIn(key, body)
         self.assertEqual(body["waiters"], 0)
         self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)

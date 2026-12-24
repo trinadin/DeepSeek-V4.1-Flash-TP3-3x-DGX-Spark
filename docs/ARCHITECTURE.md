@@ -56,11 +56,12 @@ parts that define this serving posture:
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
   PID 1. It restores the front-door admission (floor 2,000 MiB, FIFO waits),
-  adds an in-flight reservation (256 MiB per MiB of request body, capped at
-  1024 MiB; a request is admitted when MemAvailable ≥ floor + outstanding
-  reservations), returns a JSON 503 with Retry-After 5 when the wait limit
-  expires, and runs the API-server `malloc_trim` (idle 30 s, forced every 60 s
-  while at most 64 requests run). `GET /v1/admission` exposes its counters. It
+  adds an in-flight reservation (200 MiB per MiB of request body in this
+  recipe; capped at 1024 MiB), returns a JSON 503 with Retry-After 5 when the
+  wait limit expires, and runs the API-server `malloc_trim` (idle 30 s, forced
+  every 60 s while at most 64 requests run, plus an immediate attempt when
+  admission has a waiter, throttled to 5 s). `GET /v1/admission` exposes its
+  counters. It
   adds no source patch, no engine change and no host change; it is fail-open.
 - **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
   `tools/vm-drop-caches`) drops clean file cache when true headroom falls

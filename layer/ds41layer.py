@@ -22,7 +22,8 @@ Switches (environment): DS41_TRIM=1, DS41_TRIM_FORCE_S=120,
 DS41_TRIM_FORCE_MAX_RUNNING=2, DS41_TRIM_POLL_S=10, DS41_TRIM_IDLE_POLLS=3;
 DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=1500, DS41_ADMIT_MAX_WAIT_S=180,
 DS41_ADMIT_POLL_MS=250, DS41_ADMIT_RESERVE_PER_MIB=256,
-DS41_ADMIT_RESERVE_MAX_MIB=1024. DS41_LAYER_TEST=1 allows the unit test to exercise the
+DS41_ADMIT_RESERVE_MAX_MIB=1024, DS41_TRIM_WAIT_S=5.
+DS41_LAYER_TEST=1 allows the unit test to exercise the
 hook without PID 1; DS41_LAYER_NO_APP=1 skips importing vLLM in the unit test.
 """
 from __future__ import annotations
@@ -42,6 +43,7 @@ TRIM_POLL_S = float(os.environ.get("DS41_TRIM_POLL_S", "10"))
 TRIM_IDLE_POLLS = int(os.environ.get("DS41_TRIM_IDLE_POLLS", "3"))
 TRIM_FORCE_S = float(os.environ.get("DS41_TRIM_FORCE_S", "120"))
 TRIM_FORCE_MAX_RUNNING = int(os.environ.get("DS41_TRIM_FORCE_MAX_RUNNING", "2"))
+TRIM_WAIT_S = float(os.environ.get("DS41_TRIM_WAIT_S", "5"))
 TRIM_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_LOG_MIN_MIB", "8"))
 TRIM_FORCE_LOG_MIN_MIB = float(os.environ.get("DS41_TRIM_FORCE_LOG_MIN_MIB", "1"))
 
@@ -67,6 +69,9 @@ _admit_waiters = deque()
 _admit_wait_count = 0
 _admit_timeout_count = 0
 _admit_longest_wait_ms = 0.0
+_trim_wait_count = 0
+_last_wait_trim = 0.0
+_trim_lock = threading.Lock()
 
 
 def _log(msg: str) -> None:
@@ -158,6 +163,8 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
                 )
                 return False, held
             waited = True
+            if _trim_for_waiter():
+                continue
             await asyncio.sleep(ADMIT_POLL_S)
     finally:
         try:
@@ -192,6 +199,7 @@ def admission_snapshot() -> dict:
         "wait_count": _admit_wait_count,
         "timeout_count": _admit_timeout_count,
         "longest_wait_ms": round(_admit_longest_wait_ms, 1),
+        "wait_trim_count": _trim_wait_count,
     }
 
 
@@ -300,7 +308,7 @@ def install_admission(app):
         f"admission armed via {via} (floor {ADMIT_FLOOR_MIB:.0f} MiB, "
         f"max wait {ADMIT_MAX_WAIT_S:.0f} s, reserve {ADMIT_RESERVE_PER_MIB:.0f} "
         f"MiB/MiB max {ADMIT_RESERVE_MAX_MIB:.0f} MiB; fifo queue, timeout 503, "
-        f"state {ADMISSION_STATE_PATH}, pid {os.getpid()})"
+        f"state {ADMISSION_STATE_PATH}, wait trim {TRIM_WAIT_S:.0f}s, pid {os.getpid()})"
     )
     return out
 
@@ -348,12 +356,40 @@ def _trim() -> tuple[float, float]:
         return -1.0, 0.0
     trim.argtypes = [ctypes.c_size_t]
     trim.restype = ctypes.c_int
-    before = _rss_mib()
-    t0 = time.perf_counter()
-    trim(0)
-    ms = (time.perf_counter() - t0) * 1000.0
-    after = _rss_mib()
-    return before - after, ms
+    with _trim_lock:
+        before = _rss_mib()
+        t0 = time.perf_counter()
+        trim(0)
+        ms = (time.perf_counter() - t0) * 1000.0
+        after = _rss_mib()
+        return before - after, ms
+
+
+def _trim_for_waiter() -> bool:
+    """Do an immediate malloc_trim when admission has to wait for headroom.
+
+    The background trim thread runs every TRIM_POLL_S (10 s) and forced trims
+    every TRIM_FORCE_S (60 s); a waiter should not wait half a minute for the
+    allocator to give back memory it already holds free. This path is
+    throttled globally to one attempt per TRIM_WAIT_S (default 5 s).
+    """
+    global _trim_wait_count, _last_wait_trim
+    if not TRIM_ENABLED or TRIM_WAIT_S <= 0:
+        return False
+    now = time.monotonic()
+    if now - _last_wait_trim < TRIM_WAIT_S:
+        return False
+    _last_wait_trim = now
+    freed, ms = _trim()
+    _trim_wait_count += 1
+    if freed >= TRIM_FORCE_LOG_MIN_MIB:
+        print(
+            f"[ds41layer] trim: waiter-triggered, returned {freed:.1f} MiB in "
+            f"{ms:.2f} ms (rss now {_rss_mib():.1f} MiB)",
+            file=sys.stderr,
+            flush=True,
+        )
+    return True
 
 
 def _trim_loop() -> None:

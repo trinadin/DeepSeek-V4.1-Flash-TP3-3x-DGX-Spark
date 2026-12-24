@@ -24,8 +24,9 @@ the worker containers' PID 1 through a role watcher).
   flight, or until `DS41_ADMIT_MAX_WAIT_S` expires. On expiry the request gets
   a JSON **503 `admission_timeout`** with `Retry-After: 5` and adds no
   reservation. Each admitted request reserves
-  `DS41_ADMIT_RESERVE_PER_MIB` MiB per MiB of `Content-Length`, capped at
-  `DS41_ADMIT_RESERVE_MAX_MIB`; a missing Content-Length uses the maximum.
+  `DS41_ADMIT_RESERVE_PER_MIB` MiB per MiB of `Content-Length` (this recipe
+  configures 200; library default 256), capped at `DS41_ADMIT_RESERVE_MAX_MIB`;
+  a missing Content-Length uses the maximum.
   `_admitting_inflight_mib` is incremented atomically after the wait and
   released in `finally`; a cancelled waiter removes its queue token. `/health`,
   `/metrics` and the model list are never held. The wait is in the event loop
@@ -33,6 +34,11 @@ the worker containers' PID 1 through a role watcher).
   queue and returns the floor/reservation settings, current `waiters`,
   `inflight_reserve_mib`, `busy_count`, cumulative `wait_count`/`timeout_count`
   and `longest_wait_ms`.
+- **Waiter-triggered trim** (`DS41_TRIM_WAIT_S=5`, default on when trim is
+  enabled). When a generation request is waiting for the floor or in-flight
+  reservations, `_trim_for_waiter()` calls the same `malloc_trim(0)` directly,
+  at most once per 5 s, then rechecks room in the same loop. The background
+  trim thread below is unchanged.
 - **API-server trim** (`DS41_TRIM=1`, default on). A daemon thread calls
   `malloc_trim(0)` when the engine has been idle for a quiet spell, and at most
   once per `DS41_TRIM_FORCE_S` while few requests are running. It returns pages
@@ -81,18 +87,19 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_ADMIT_FLOOR_MIB` | `1500` | hold new generation requests below this MemAvailable (MiB); the recipe config sets 2,000 |
 | `DS41_ADMIT_MAX_WAIT_S` | `180` | longest hold; on expiry answer JSON 503 with `Retry-After: 5` and hold no reservation; the recipe config sets 1,800 |
 | `DS41_ADMIT_POLL_MS` | `250` | poll interval while held |
-| `DS41_ADMIT_RESERVE_PER_MIB` | `256` | MiB of headroom reserved per MiB of request body while admitted |
+| `DS41_ADMIT_RESERVE_PER_MIB` | `256` | MiB of headroom reserved per MiB of request body while admitted; this recipe sets `200` |
 | `DS41_ADMIT_RESERVE_MAX_MIB` | `1024` | ceiling for one request reservation; also the missing-Content-Length fallback |
 | `DS41_TRIM` | `1` | API-server trim on/off |
 | `DS41_TRIM_FORCE_S` | `60` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run |
 | `DS41_TRIM_FORCE_MAX_RUNNING` | `64` | running-request ceiling for a forced trim |
 | `DS41_TRIM_POLL_S` | `10` | trim thread poll interval |
+| `DS41_TRIM_WAIT_S` | `5` | when admission is waiting, allow one immediate malloc_trim attempt per this interval |
 | `DS41_TRIM_IDLE_POLLS` | `3` | quiet polls before an idle trim |
 | `DS41_COPY_SLICE` | `1` | enable the copy-draft boundary slice guard (recipe config sets 1) |
 | `DS41_TRIM_LOG_MIN_MIB` | `8` | minimum idle trim return worth a log line |
 | `DS41_TRIM_FORCE_LOG_MIN_MIB` | `1` | minimum forced trim return worth a log line |
 
-The code defaults are 1,500 MiB / 180 s (trim 60 / 64). The recipe config overrides them to 2,000 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB. Lower
+The code defaults are 1,500 MiB / 180 s (trim 60 / 64). The recipe config overrides them to 2,000 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 200). Lower
 `DS41_ADMIT_FLOOR_MIB` only above the steady memguard line; the floor is a
 pause, not a kill. The 64-sequence run logged six 2 GiB warnings and four
 valve drops while trims continued at 16 and 64 running; no OOM or kill.

@@ -4,6 +4,16 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.6.0 — waiter-triggered trim and reservation 200)** — when
+  admission has a waiting request, the layer now calls `malloc_trim(0)`
+  immediately (at most once per 5 s, `DS41_TRIM_WAIT_S`), instead of waiting
+  for the background trim's 60 s cadence. `DS41_ADMIT_RESERVE_PER_MIB` goes
+  256 → **200** (390 MiB per 410K-token chat, still above the measured
+  ~282 MiB cost; cap 1024 MiB unchanged). Floor2000, graph96, batch4096 and
+  threshold3072 unchanged. Full card **55/0**. After adoption, five 410K
+  chats at 3204 MiB queued one (four admitted together), min 2243 MiB, no kill;
+  the trim counter shows the waiter path engaged. 1M decode 84.0 tok/s.
+
 - **2026-12 (v2.5.0 — hardened admission queue and floor 2000)** — the admission layer adds a FIFO admission queue, returns JSON 503 `admission_timeout`
   (Retry-After 5) when the wait limit expires instead of admitting without
   room, and exposes `GET /v1/admission` counters.

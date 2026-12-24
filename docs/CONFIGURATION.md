@@ -87,7 +87,7 @@ fields listed below.
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_RESERVE_PER_MIB=200`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -159,12 +159,12 @@ standard Spark.
 
 ## Memory layer
 
-The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,000 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation defaults are 256 MiB per MiB of request body, capped at 1024 MiB. In short:
+The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,000 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation default is 256 MiB per MiB of request body (capped at 1024 MiB); this arm sets `DS41_ADMIT_RESERVE_PER_MIB=200`. In short:
 
 - `DS41_ADMIT=1`, floor `2000 MiB`, max wait 1800 s, poll 250 ms. A request
   joins a FIFO queue and is admitted only when `MemAvailable ≥ floor +
   in-flight reservation`. Each admitted chat request reserves
-  `256 MiB × Content-Length MiB`, capped at 1024 MiB; a missing Content-Length
+  `200 MiB × Content-Length MiB`, capped at 1024 MiB; a missing Content-Length
   takes the maximum. The reservation is released when the response ends. On
   wait-limit expiry the middleware returns JSON 503 `admission_timeout` with
   `Retry-After: 5` and adds no reservation. The hold uses `asyncio.sleep` in
@@ -172,7 +172,9 @@ The arm sets the layer switches explicitly. The layer code's built-in defaults a
   `GET /v1/admission` reports the current queue and cumulative wait/timeout
   counters.
 - `DS41_TRIM=1`, idle after 30 s (3 × 10 s polls), forced every 60 s while at
-  most 64 requests run. It is a no-op on allocators without `malloc_trim`.
+  most 64 requests run. When admission has a waiting request it also calls
+  `malloc_trim(0)` directly, throttled to one attempt per 5 s
+  (`DS41_TRIM_WAIT_S`). It is a no-op on allocators without `malloc_trim`.
 - The layer runs in PID 1 of each container: admission takes effect where the
   API app is built (the head's API server); the trim also arms in the worker
   containers' PID 1, where it has no request metric and falls back to idle.

@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.5.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.6.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,19 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.6.0 changes
+
+- **Waiter-triggered trim.** When a request is waiting for admission, a direct
+  `malloc_trim(0)` runs, throttled to at most once per 5 s
+  (`DS41_TRIM_WAIT_S`). This uses freed allocator pages immediately instead of
+  waiting up to 60 s for the background trim cadence.
+- **Reservation multiplier 256 → 200 MiB per MiB of request body.** A 410K
+  chat now reserves ~390 MiB instead of ~488, still above the measured
+  ~282 MiB per-chat drop. Config cap remains 1024 MiB.
+- **Validation.** Full card **55/0**. Post-adoption five 410K-token chats at
+  3204 MiB queued one request — four were admitted together — minimum
+  MemAvailable 2243 MiB, no OOM. `wait_trim_count` shows the trigger engaged.
 
 ## What 2.5.0 changes
 
@@ -51,18 +64,18 @@ tokens per stream, temperature 0:
 
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
-| 1 | 64.8 | 64.8 |
-| 4 | 224.4 | 56.1 |
-| 8 | 411.6 | 51.4 |
-| 12 | 528.7 | 44.1 |
-| 16 | 650.3 | 40.6 |
-| 32 | 783.2 | 24.5 |
-| 64 | 967.3 | 15.1 |
+| 1 | 64.9 | 64.9 |
+| 4 | 225.3 | 56.3 |
+| 8 | 410.8 | 51.4 |
+| 12 | 527.3 | 43.9 |
+| 16 | 648.5 | 40.5 |
+| 32 | 793.6 | 24.8 |
+| 64 | 1006.4 | 15.7 |
 
 Cold prefill is about **8.4K tok/s** across 64K–940K-token prompts. A single
 1M-context decode (1,035,846 prompt tokens + 512 generated, cold) measures
-**72.5 tok/s** after a **158.2 s** first token; the whole request takes
-165.3 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
+**84.0 tok/s** after a **158.4 s** first token; the whole request takes
+164.5 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
 in the changelog.
 
 ## What is in the profile
@@ -95,10 +108,13 @@ container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
   2000 MiB + the reservation held by requests already in flight**. The
-  reservation is 256 MiB per MiB of request body, capped at 1024 MiB; a missing
-  Content-Length takes the conservative maximum. The reservation is released
-  when the response ends. A wait that reaches its limit returns JSON **503
-  `admission_timeout`** with `Retry-After: 5` and takes no reservation.
+  reservation is **200 MiB per MiB** of request body (config; library default
+  256), capped at 1024 MiB; a missing Content-Length takes the conservative
+  maximum. The reservation is released when the response ends. A wait that
+  reaches its limit returns JSON **503 `admission_timeout`** with
+  `Retry-After: 5` and takes no reservation. When admission has to wait, it
+  also calls `malloc_trim(0)` immediately (at most once per 5 s) instead of
+  waiting for the background trim cadence.
 - **GET `/v1/admission`** reports the live floor, in-flight reserve, waiter
   count and wait/timeout counters without entering the queue.
 - `DS41_TRIM=1` returns freed heap pages while the engine is idle or at most
@@ -106,10 +122,11 @@ container:
 - `/health`, `/metrics` and the model list are never held. Both protections
   are fail-open: a broken hook does not stop a boot.
 
-Measured after v2.5.0 adoption: four simultaneous 410K-token chats produced
-one queued request, with MemAvailable at 3218→2342→3255 MiB and no kill. The
-head valve drops clean page cache only when true headroom is low (1400 MiB
-floor) and never touches engine memory.
+Measured after v2.6.0 adoption: five simultaneous 410K-token chats at
+3204 MiB produced one queued request (four admitted together), with
+MemAvailable at 3204→2243→3229 MiB and no kill. The head valve drops clean
+page cache only when true headroom is low (1400 MiB floor) and never touches
+engine memory.
 
 ## Requirements
 
@@ -192,17 +209,17 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 
 ## Validation
 
-- Full 64-sequence card: **54/0** — every quality, protocol, NaN,
+- Full 64-sequence card: **55/0** — every quality, protocol, NaN,
   fingerprint, memory, identity, layer and concurrency gate passes.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: 72.5 tok/s decode after 158.2 s first token.
-  Post-adoption 4×410K-token chat stress queued one request and kept the
-  node above 2342 MiB available, with no memguard kill.
-- The memory layer unit tests: 17 pass (FIFO, timeout 503, reservation
-  scaling, wait/release, state endpoint, failure paths).
+- A single 1M-context request: 84.0 tok/s decode after 158.4 s first token.
+  Post-adoption 5×410K-token chat stress queued one request (four admitted
+  together), with a minimum of 2243 MiB available and no memguard kill.
+- The memory layer unit tests: 19 pass (FIFO, timeout 503, reservation
+  scaling, wait/release, waiter trim, state endpoint, failure paths).
 
 The full gate lists and methods are in [`docs/VALIDATION.md`](docs/VALIDATION.md)
 and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).

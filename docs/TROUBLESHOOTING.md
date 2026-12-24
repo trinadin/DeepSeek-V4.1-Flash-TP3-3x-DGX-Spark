@@ -112,12 +112,14 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   (2000 MiB) — or below the floor plus in-flight reservations — is held in the
   event loop; it proceeds when room is available. At 1800 s without room the
   layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no
-  reservation. Each admitted chat request reserves 256 MiB per MiB of request
-  body (capped at 1024 MiB; missing Content-Length takes the maximum). The
-  layer logs `held a request ... ms` (throttled) with the in-flight reserve.
-  `/health` and `/metrics` answer during the hold; GET `/v1/admission` shows
-  the live waiters and cumulative wait/timeout counters. A very long hold is a
-  signal that the node is under memory pressure; see the guard section.
+  reservation. Each admitted chat request reserves 200 MiB per MiB of request
+  body (capped at 1024 MiB; missing Content-Length takes the maximum). When a
+  request waits, the layer also calls malloc_trim directly, at most once per
+  5 s. The layer logs `held a request ... ms` (throttled) with the in-flight
+  reserve. `/health` and `/metrics` answer during the hold; GET
+  `/v1/admission` shows the live waiters and cumulative wait/timeout counters.
+  A very long hold is a signal that the node is under memory pressure; see
+  the guard section.
 - `/health` can answer while a rank is dead after a guard stop; check
   `docker inspect` and the engine log.
 - A prompt over 1,048,576 tokens fails at admission; the concurrency test uses
