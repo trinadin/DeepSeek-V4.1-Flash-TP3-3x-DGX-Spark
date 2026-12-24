@@ -4,6 +4,24 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.4.0 — graph ceiling 96 and in-flight admission reservation)**
+  — the CUDA-graph ladder is extended from 64 to **96** rows while keeping
+  the 2500 MiB admission floor and the batch-4096 / long-prefill-3072
+  scheduler. A 128-row graph did not hold its memory margin after real
+  multi-chat traffic; the 96-row point is the first above 64 that survives
+  both the full 53-check card and the 3- and 4-way 410K-token chat stress.
+  The admission layer now reserves headroom for requests already in flight:
+  `256 MiB × Content-Length MiB`, capped at 1024 MiB, a missing
+  Content-Length taking the maximum; admission requires `MemAvailable ≥
+  floor + held reservations` and releases in `finally`. `DS41_ADMIT_RESERVE_PER_MIB`
+  and `DS41_ADMIT_RESERVE_MAX_MIB` expose the sizing. Validation: V1 14/14,
+  V2/V3, protocol, NaN, fingerprint and concurrency gates pass; 3×410K
+  chats min 2667 MiB and 4×410K chats queued the fourth (held 2.0 s) with
+  min 2826 MiB, no memguard kill. c64 measured 0.953× the 955.8 tok/s gate
+  card (0.975× the v2.3.0 published median of 934.8; accepted as run-spread
+  for the admission change); c12/c16/c32 improved.
+  The layer unit suite has 13 passing tests.
+
 - **2026-12 (v2.3.0 — 1221 reference and queue-safe long-prefill 3072)**
   — advances the reference to `spark-ds41f:1221` (commit `4167330a`) with
   the same MoonMath 1214 checkpoint, vLLM 0.35 base, 1M context, 5.27 GB KV

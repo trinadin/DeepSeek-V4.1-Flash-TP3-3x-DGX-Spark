@@ -55,10 +55,12 @@ parts that define this serving posture:
   an early warning line where the old guard used to kill.
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
-  PID 1. It restores the 1.x front-door admission (floor
-  2,500 MiB, async waits, never refuses) and the API-server `malloc_trim`
-  (idle 30 s, forced every 60 s while at most 64 requests run). It adds no
-  source patch, no engine change and no host change; it is fail-open.
+  PID 1. It restores the 1.x front-door admission (floor 2,500 MiB, async waits,
+  never refuses), adds an in-flight reservation (256 MiB per MiB of request
+  body, capped at 1024 MiB; a request is admitted when MemAvailable ≥ floor +
+  outstanding reservations) and the API-server `malloc_trim` (idle 30 s, forced
+  every 60 s while at most 64 requests run). It adds no source patch, no engine
+  change and no host change; it is fail-open.
 - **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
   `tools/vm-drop-caches`) drops clean file cache when true headroom falls
   below 1,400 MiB. It never touches process memory or the engine. In the

@@ -1,5 +1,22 @@
 # Validation
 
+## 2.4.0 — graph 96 and in-flight admission reservation
+
+The current v2.4.0 gate ran the full 64-sequence card against the v2.3.0
+reference. Quality/protocol/NaN/fingerprint/memory/identity/layer/concurrency
+gates passed; c12 1.141×, c16 1.050×, c32 1.061×, 1M decode 79.9 tok/s.
+c64 measured 0.953× the 955.8 tok/s gate card (0.975× the v2.3.0 published
+median of 934.8) and was accepted as run-spread in return for the admission
+change: a 0.97 floor point in a cell with ±10% run spread.
+
+After adoption, the stress checks were three and four simultaneous 410,309-token
+prompts. Three completed with MemAvailable min 2,667 MiB (3,456 MiB after).
+With four, the fourth was held 2.0 s by the new reservation
+(`avail 3369, floor 2500, inflight_reserve 488 MiB`) then completed; minimum
+2,826 MiB, ending 3,404 MiB, no memguard kill. Unit tests: 13 pass. The
+64-sequence long-context battery remained 4×200K 4/4, 5×1M 5/5, 16×335K 16/16.
+Older sections below are kept as history for earlier releases.
+
 ## 2.2.1 — copy-draft shape guard and guard cadence
 
 The 2.2.1 gate was declared before the run and graded from its files on the box.

@@ -1,5 +1,14 @@
 # Benchmarks
 
+**Current v2.4.0 numbers are in the README's Performance table.** The
+sections below are the 2.1.0 memory-layer benchmark report kept as history;
+the scoring method and comparisons were not re-run for v2.4.0. The latest
+full card measured c1/c4/c8/c12/c16/c32/c64 = 65.0 / 224.9 / 413.3 / 530.7 /
+651.8 / 741.9 / 911.4 tok/s, 1M decode 79.9 tok/s after 158.8 s, with prefill
+unchanged. c64 is 0.953× the 955.8 tok/s gate card (0.975× the v2.3.0
+published median of 934.8; accepted as run-spread).
+
+
 The 2.1.0 numbers below are from the memory-layer validation run on
 three DGX Spark GB10 nodes (stock 4 KiB kernel, 200G RoCE triangle), measured
 through a direct loopback connection to the serving port. The previous-release

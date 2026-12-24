@@ -161,9 +161,9 @@
   "serve_options": {
     "--max-num-seqs": "64",
     "--max-num-batched-tokens": "4096",
-    "--max-cudagraph-capture-size": "64",
+    "--max-cudagraph-capture-size": "96",
     "--long-prefill-token-threshold": "3072",
-    "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]}"
+    "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}"
   },
-  "notes": "Reference 1221 at 64 sequences / 1M context / 5.27 GB KV on the stock 4 KiB kernel. Long-prefill threshold 3072, batch 4096, CUDA-graph ceiling 64, admission floor 2500 MiB with 1800 s max wait, memguard sampling 30 s; DSpark k=5 adaptive, one renderer tokenizer thread, MoonMath 1214 checkpoint; no host surgery."
+  "notes": "Three-Spark TP3, 1M context, 64 sequences, batch 4096, long-prefill threshold 3072, CUDA graph ceiling 96, admission floor 2500 MiB. Admission reserves in-flight memory as 256 MiB per MiB of request body (cap 1024 MiB). MoonMath 1214 checkpoint; DSpark k=5 adaptive; one renderer tokenizer worker; stock 4 KiB kernel; no host surgery."
 }

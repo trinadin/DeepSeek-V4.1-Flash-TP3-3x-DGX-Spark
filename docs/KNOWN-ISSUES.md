@@ -101,7 +101,7 @@
 
 - **64 sequences is the bootable cap** with the 2 GiB startup guard. 80, 96,
   128 and 224-seq attempts and a 16,384 batch all dipped to about 1.5–2.1
-  GiB during startup; 64 seqs / 4,096 batch / 64 graph rows is the measured
+  GiB during startup; 64 seqs / 4,096 batch / 96 graph rows is the measured
   maximum. c64 is still rising, so higher concurrency needs less startup
   graph/model memory, not a larger request cap alone.
 - **1M prefill is the remaining engine gap**: about 6.1K tok/s cold versus a

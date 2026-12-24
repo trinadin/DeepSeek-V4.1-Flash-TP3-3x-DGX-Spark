@@ -49,10 +49,12 @@ class AdmissionTests(unittest.TestCase):
     def setUp(self):
         self.orig_avail = ds41layer._avail_mib
         self.orig_install = ds41layer.install_admission
+        ds41layer._admitting_inflight_mib = 0.0
 
     def tearDown(self):
         ds41layer._avail_mib = self.orig_avail
         ds41layer.install_admission = self.orig_install
+        ds41layer._admitting_inflight_mib = 0.0
 
     def test_room_high_does_not_wait(self):
         ds41layer._avail_mib = lambda: 5000.0
@@ -73,6 +75,32 @@ class AdmissionTests(unittest.TestCase):
     def test_unreadable_meminfo_fails_open(self):
         ds41layer._avail_mib = lambda: -1.0
         self.assertEqual(run(ds41layer._wait_for_room()), 0.0)
+
+    def test_request_reserve_scales_with_body_size(self):
+        scope_2m = {"type": "http", "headers": [(b"content-length", b"2097152")]}
+        self.assertAlmostEqual(ds41layer._request_reserve_mib(scope_2m), 512.0)
+        scope_small = {"type": "http", "headers": [(b"content-length", b"1000")]}
+        self.assertLess(ds41layer._request_reserve_mib(scope_small), 1.0)
+        self.assertEqual(ds41layer._request_reserve_mib({"type": "http"}), 1024.0)
+
+    def test_second_large_request_waits_for_headroom_reservation(self):
+        ds41layer._avail_mib = lambda: 1200.0
+        self.assertLess(run(ds41layer._acquire_admit_slot(500.0)), 0.01)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 500.0)
+        self.assertGreater(run(ds41layer._acquire_admit_slot(500.0)), 0.01)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 1000.0)
+        ds41layer._release_admit_slot(500.0)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 500.0)
+
+    def test_slot_released_after_request_returns(self):
+        ds41layer._avail_mib = lambda: 5000.0
+        app = FakeApp()
+        mw = ds41layer.AdmitMiddleware(app)
+        scope = {"type": "http", "path": "/v1/chat/completions",
+                 "headers": [(b"content-length", b"1048576")]}
+        run(mw(scope, None, None))
+        self.assertEqual(app.calls, 1)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
 
     def test_generation_paths_held_only_when_low(self):
         ds41layer._avail_mib = lambda: 500.0

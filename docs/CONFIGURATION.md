@@ -102,7 +102,7 @@ change:
   earlier releases. Keep the same order unless the clients change.
 - `--port 8600` — the serving port; if it changes, update `deployment.ready_url`
   and every client URL.
-- `--max-model-len 1048576`, `--max-num-seqs 64`, a sparse 12-size `cudagraph_capture_sizes` ladder ending at 64 rows,
+- `--max-model-len 1048576`, `--max-num-seqs 64`, a sparse 13-size `cudagraph_capture_sizes` ladder ending at 96 rows,
   `--max-num-batched-tokens 4096`, `--long-prefill-token-threshold 3072`, `--kv-cache-memory-bytes 5268045824`,
   `--max-parallel-prefills 1` — the shape.
 - `--speculative-config` — DSpark k=5 adaptive verification.
@@ -149,7 +149,7 @@ normal four-request burst; the 1 GiB line is below that event and close to the
 1.x true-headroom tolerance, while the warning line restores an early signal
 without a kill. The validation's `MemAvailable` trough was about 2.3 GiB,
 above the warning line; the 64-sequence run is tighter (six warnings, four drops,
-lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The admission floor is now 2,500 MiB with a 1800 s maximum wait.
+lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The admission floor is 2,500 MiB with a 1800 s maximum wait; admission also reserves headroom for requests already in flight (see Memory layer).
 
 The kernel, guards, warning line and memory layer are independent controls:
 lowering the KV pool does not raise the memory margin. The reference's 64 KiB
@@ -159,14 +159,15 @@ standard Spark.
 
 ## Memory layer
 
-The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,500 MiB / 1,800 s (trim 60 s / ceiling 64). In short:
+The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,500 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation defaults are 256 MiB per MiB of request body, capped at 1024 MiB. In short:
 
-- `DS41_ADMIT=1`, floor `2500 MiB`, max wait 1800 s, poll 250 ms. The floor sits at the
-  2 GiB warning line, above the 1 GiB kill line. The hold uses `asyncio.sleep`
-  in the event loop; `/health`, `/metrics` and the model list are never held;
-  a request is never refused. The earlier 1.95 GiB low was below this floor;
-  in the 64-sequence run six warnings were below the 2 GiB line and no hold was
-  logged, so it is a last-resort pause, not a brake on those bursts.
+- `DS41_ADMIT=1`, floor `2500 MiB`, max wait 1800 s, poll 250 ms. A request is
+  admitted only when `MemAvailable ≥ floor + in-flight reservation`. Each
+  admitted chat request reserves `256 MiB × Content-Length MiB`, capped at
+  1024 MiB; a missing Content-Length takes the maximum. The reservation is
+  released when the response ends. The hold uses `asyncio.sleep` in the event
+  loop; `/health`, `/metrics` and the model list are never held and a request
+  is never refused.
 - `DS41_TRIM=1`, idle after 30 s (3 × 10 s polls), forced every 60 s while at
   most 64 requests run. It is a no-op on allocators without `malloc_trim`.
 - The layer runs in PID 1 of each container: admission takes effect where the
