@@ -1,5 +1,15 @@
 # Validation
 
+## 2.7.0 — floor 2000 → 1500 → 1200
+
+Two single-variable floor cuts, each passed **55/0**. After the floor-1500
+step, five 410K-token chats at 3263 MiB were admitted together (wait_count
+unchanged), min 2349 MiB. Final floor 1200: six 410K-token chats at 3224 MiB
+were all admitted together (wait_count unchanged), MemAvailable
+3224→2374→3296 MiB, no OOM. Final-card numbers: c1..c64 =
+64.9 / 224.7 / 411.5 / 521.2 / 648.2 / 775.2 / 976.6; 1M decode 70.4 tok/s
+after 158.6 s. Reservations (200 MiB/MiB, cap1024) and waiter-trim unchanged.
+
 ## 2.6.0 — waiter-triggered trim and reservation 200
 
 The admission layer adds a waiter-triggered `malloc_trim` (throttled to one

@@ -55,7 +55,7 @@ parts that define this serving posture:
   an early warning line where the old guard used to kill.
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
-  PID 1. It restores the front-door admission (floor 2,000 MiB, FIFO waits),
+  PID 1. It restores the front-door admission (floor 1,200 MiB, FIFO waits),
   adds an in-flight reservation (200 MiB per MiB of request body in this
   recipe; capped at 1024 MiB), returns a JSON 503 with Retry-After 5 when the
   wait limit expires, and runs the API-server `malloc_trim` (idle 30 s, forced
@@ -97,7 +97,7 @@ The memory controls form a ladder, from early action to the kill line:
    the validation and recovered about 1.3 GiB.
 2. **Warning line** — MemAvailable below 2 GiB: the memguard logs an early
    warning only; it does not kill.
-3. **Admission** — MemAvailable below 2,000 MiB: hold a new generation request
+3. **Admission** — MemAvailable below 1,200 MiB: hold a new generation request
    in the FIFO queue until the floor plus the reservation held by earlier
    requests is reached; at the 1800 s cap it answers JSON 503
    `admission_timeout` with `Retry-After: 5`. It never holds `/health` or

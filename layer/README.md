@@ -84,7 +84,7 @@ the pinned image; change it only if the image's Python minor version changes.
 | variable | default | meaning |
 |---|---|---|
 | `DS41_ADMIT` | `1` | front-door admission on/off |
-| `DS41_ADMIT_FLOOR_MIB` | `1500` | hold new generation requests below this MemAvailable (MiB); the recipe config sets 2,000 |
+| `DS41_ADMIT_FLOOR_MIB` | `1500` | hold new generation requests below this MemAvailable (MiB); the recipe config sets 1,200 |
 | `DS41_ADMIT_MAX_WAIT_S` | `180` | longest hold; on expiry answer JSON 503 with `Retry-After: 5` and hold no reservation; the recipe config sets 1,800 |
 | `DS41_ADMIT_POLL_MS` | `250` | poll interval while held |
 | `DS41_ADMIT_RESERVE_PER_MIB` | `256` | MiB of headroom reserved per MiB of request body while admitted; this recipe sets `200` |
@@ -99,7 +99,7 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_TRIM_LOG_MIN_MIB` | `8` | minimum idle trim return worth a log line |
 | `DS41_TRIM_FORCE_LOG_MIN_MIB` | `1` | minimum forced trim return worth a log line |
 
-The code defaults are 1,500 MiB / 180 s (trim 60 / 64). The recipe config overrides them to 2,000 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 200). Lower
+The code defaults are 1,500 MiB / 180 s (trim 60 / 64). The recipe config overrides them to 1,200 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 200). Lower
 `DS41_ADMIT_FLOOR_MIB` only above the steady memguard line; the floor is a
 pause, not a kill. The 64-sequence run logged six 2 GiB warnings and four
 valve drops while trims continued at 16 and 64 running; no OOM or kill.

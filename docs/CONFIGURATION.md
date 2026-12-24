@@ -87,7 +87,7 @@ fields listed below.
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=2000`, `DS41_ADMIT_RESERVE_PER_MIB=200`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1200`, `DS41_ADMIT_RESERVE_PER_MIB=200`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -149,7 +149,7 @@ normal four-request burst; the 1 GiB line is below that event and close to the
 1.x true-headroom tolerance, while the warning line restores an early signal
 without a kill. The validation's `MemAvailable` trough was about 2.3 GiB,
 above the warning line; the 64-sequence run is tighter (six warnings, four drops,
-lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The admission floor is 2,000 MiB with a 1800 s maximum wait; admission also reserves headroom for requests already in flight (see Memory layer).
+lowest true headroom about 0.66 GiB, about 1.5 GiB recovered). The admission floor is 1,200 MiB with a 1800 s maximum wait; admission also reserves headroom for requests already in flight (see Memory layer).
 
 The kernel, guards, warning line and memory layer are independent controls:
 lowering the KV pool does not raise the memory margin. The reference's 64 KiB
@@ -159,9 +159,9 @@ standard Spark.
 
 ## Memory layer
 
-The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 2,000 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation default is 256 MiB per MiB of request body (capped at 1024 MiB); this arm sets `DS41_ADMIT_RESERVE_PER_MIB=200`. In short:
+The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 1,200 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation default is 256 MiB per MiB of request body (capped at 1024 MiB); this arm sets `DS41_ADMIT_RESERVE_PER_MIB=200`. In short:
 
-- `DS41_ADMIT=1`, floor `2000 MiB`, max wait 1800 s, poll 250 ms. A request
+- `DS41_ADMIT=1`, floor `1200 MiB`, max wait 1800 s, poll 250 ms. A request
   joins a FIFO queue and is admitted only when `MemAvailable ≥ floor +
   in-flight reservation`. Each admitted chat request reserves
   `200 MiB × Content-Length MiB`, capped at 1024 MiB; a missing Content-Length

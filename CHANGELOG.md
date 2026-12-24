@@ -4,6 +4,15 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.7.0 — floor 2000→1500→1200 on the reserve200/waittrim stack)**
+  — two single-variable floor cuts, each passed 55/0. v2.7.0 restores the v1-era
+  1200 MiB admission floor. After adoption, six simultaneous 410K-token chats
+  at 3224 MiB were all admitted together (no queue wait), MemAvailable
+  min 2374 MiB, no OOM; the intermediate floor-1500 build admitted five
+  410K chats together (min 2349 MiB). 1M decode 70.4 tok/s after 158.6 s;
+  c64 976.6 tok/s. Graph96, batch4096, threshold3072, reserve200 and
+  waiter-trim unchanged.
+
 - **2026-12 (v2.6.0 — waiter-triggered trim and reservation 200)** — when
   admission has a waiting request, the layer now calls `malloc_trim(0)`
   immediately (at most once per 5 s, `DS41_TRIM_WAIT_S`), instead of waiting
