@@ -5,8 +5,10 @@ Two small protections run only in PID 1 of each container (admission on the API 
 * Admission holds a new generation request while MemAvailable is below the floor. It
   also reserves memory for requests already in flight, in proportion to each request's
   content length, so simultaneous large requests queue instead of relying on the
-  arrival-time reading alone. It waits in short async sleeps and never refuses; /health,
-  /metrics and the model list always pass. It turns a low-memory burst into bounded
+  arrival-time reading alone. The queue is FIFO and waits in short async sleeps; if
+  the bounded wait expires it answers a JSON 503 (Retry-After 5) and takes no
+  reservation. /health, /metrics and the model list always pass. GET /v1/admission
+  reports the current queue and counters. It turns a low-memory burst into bounded
   waits instead of letting the node's guard kill the container.
 * Trim calls malloc_trim(0) when the engine is idle and, at most every force interval,
   while at most a couple of requests are in flight. It returns pages glibc has freed
@@ -27,10 +29,12 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import json
 import os
 import sys
 import threading
 import time
+from collections import deque
 
 # --- switches -----------------------------------------------------------------
 TRIM_ENABLED = os.environ.get("DS41_TRIM", "1") not in ("0", "false", "no", "")
@@ -46,6 +50,7 @@ ADMIT_FLOOR_MIB = float(os.environ.get("DS41_ADMIT_FLOOR_MIB", "1500"))
 ADMIT_MAX_WAIT_S = float(os.environ.get("DS41_ADMIT_MAX_WAIT_S", "180"))
 ADMIT_POLL_S = float(os.environ.get("DS41_ADMIT_POLL_MS", "250")) / 1000.0
 ADMIT_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses")
+ADMISSION_STATE_PATH = "/v1/admission"
 # Reserve up to 256 MiB of headroom per MiB of request body, capped at 1 GiB.
 # Sized from the measured cost of a large request in the 64-sequence 1M-context shape.
 ADMIT_RESERVE_PER_MIB = float(os.environ.get("DS41_ADMIT_RESERVE_PER_MIB", "256"))
@@ -57,6 +62,11 @@ NO_APP = os.environ.get("DS41_LAYER_NO_APP") == "1"
 
 _log_last = 0.0
 _admitting_inflight_mib = 0.0
+_admitting_inflight_count = 0
+_admit_waiters = deque()
+_admit_wait_count = 0
+_admit_timeout_count = 0
+_admit_longest_wait_ms = 0.0
 
 
 def _log(msg: str) -> None:
@@ -108,31 +118,92 @@ def _request_reserve_mib(scope) -> float:
 
 
 async def _acquire_admit_slot(reserve_mib: float) -> float:
-    """Wait until the arrival floor plus in-flight reservations fit; then register."""
-    global _admitting_inflight_mib
+    """Wait (FIFO) for floor plus in-flight reservations, then register the slot.
+
+    Returns ``(admitted, held_seconds)``. A deadline miss is a real refusal: no
+    reservation is added and the caller must not pass the request to the app.
+    An unreadable /proc/meminfo still fails open (immediate admission).
+    """
+    global _admitting_inflight_mib, _admitting_inflight_count
+    global _admit_wait_count, _admit_timeout_count, _admit_longest_wait_ms
+    token = object()
+    _admit_waiters.append(token)
     t0 = time.monotonic()
-    avail = _avail_mib()
-    while (
-        avail >= 0
-        and avail < ADMIT_FLOOR_MIB + _admitting_inflight_mib
-        and (time.monotonic() - t0) < ADMIT_MAX_WAIT_S
-    ):
-        await asyncio.sleep(ADMIT_POLL_S)
-        avail = _avail_mib()
-    held = time.monotonic() - t0
-    _admitting_inflight_mib += reserve_mib
-    if held >= 1.0:
-        _log_throttled(
-            f"held a request {held * 1000:.0f} ms "
-            f"(avail {avail:.0f} MiB, floor {ADMIT_FLOOR_MIB:.0f}, "
-            f"inflight_reserve {_admitting_inflight_mib:.0f} MiB)"
-        )
-    return held
+    waited = False
+    try:
+        while True:
+            avail = _avail_mib()
+            at_head = bool(_admit_waiters) and _admit_waiters[0] is token
+            if avail < 0 or (
+                at_head
+                and avail >= ADMIT_FLOOR_MIB + _admitting_inflight_mib
+            ):
+                held = time.monotonic() - t0
+                _admitting_inflight_mib += reserve_mib
+                _admitting_inflight_count += 1
+                if held >= 1.0:
+                    _log_throttled(
+                        f"held a request {held * 1000:.0f} ms "
+                        f"(avail {avail:.0f} MiB, floor {ADMIT_FLOOR_MIB:.0f}, "
+                        f"inflight_reserve {_admitting_inflight_mib:.0f} MiB)"
+                    )
+                return True, held
+            held = time.monotonic() - t0
+            if held >= ADMIT_MAX_WAIT_S:
+                _admit_timeout_count += 1
+                _log_throttled(
+                    f"admission timed out after {held * 1000:.0f} ms "
+                    f"(avail {avail:.0f} MiB, floor {ADMIT_FLOOR_MIB:.0f}, "
+                    f"inflight_reserve {_admitting_inflight_mib:.0f} MiB)"
+                )
+                return False, held
+            waited = True
+            await asyncio.sleep(ADMIT_POLL_S)
+    finally:
+        try:
+            _admit_waiters.remove(token)
+        except ValueError:
+            pass
+        if waited:
+            _admit_wait_count += 1
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            if elapsed_ms > _admit_longest_wait_ms:
+                _admit_longest_wait_ms = elapsed_ms
 
 
 def _release_admit_slot(reserve_mib: float) -> None:
-    global _admitting_inflight_mib
+    global _admitting_inflight_mib, _admitting_inflight_count
     _admitting_inflight_mib = max(0.0, _admitting_inflight_mib - reserve_mib)
+    _admitting_inflight_count = max(0, _admitting_inflight_count - 1)
+
+
+def admission_snapshot() -> dict:
+    """Small read-only view served at ADMISSION_STATE_PATH (and by tests)."""
+    return {
+        "enabled": ADMIT_ENABLED,
+        "floor_mib": ADMIT_FLOOR_MIB,
+        "reserve_per_mib": ADMIT_RESERVE_PER_MIB,
+        "reserve_max_mib": ADMIT_RESERVE_MAX_MIB,
+        "max_wait_s": ADMIT_MAX_WAIT_S,
+        "poll_ms": ADMIT_POLL_S * 1000.0,
+        "inflight_reserve_mib": round(_admitting_inflight_mib, 2),
+        "busy_count": _admitting_inflight_count,
+        "waiters": len(_admit_waiters),
+        "wait_count": _admit_wait_count,
+        "timeout_count": _admit_timeout_count,
+        "longest_wait_ms": round(_admit_longest_wait_ms, 1),
+    }
+
+
+async def _send_json(send, status: int, body_obj: dict, extra_headers=()):
+    body = json.dumps(body_obj, separators=(",", ":")).encode()
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode()),
+    ]
+    headers.extend(extra_headers)
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 async def _wait_for_room() -> float:
@@ -173,16 +244,37 @@ class AdmitMiddleware:
         return getattr(self.app, name)
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not ADMIT_ENABLED:
+        if scope.get("type") != "http":
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
+        if path == ADMISSION_STATE_PATH:
+            if scope.get("method", "GET") != "GET":
+                return await _send_json(
+                    send, 405, {"error": "method not allowed"},
+                    [(b"allow", b"GET")],
+                )
+            return await _send_json(send, 200, admission_snapshot())
+        if not ADMIT_ENABLED:
+            return await self.app(scope, receive, send)
         if not any(path.startswith(p) for p in ADMIT_PATHS):
             return await self.app(scope, receive, send)
         reserve_mib = _request_reserve_mib(scope)
-        held = await _acquire_admit_slot(reserve_mib)
+        admitted, held = await _acquire_admit_slot(reserve_mib)
+        if held > 0:
+            scope.setdefault("state", {})["ds41_admit_held_ms"] = round(held * 1000)
+        if not admitted:
+            avail = _avail_mib()
+            detail = (
+                f"admission timed out after {held:.1f}s: MemAvailable "
+                f"{avail:.0f} MiB < floor {ADMIT_FLOOR_MIB:.0f} MiB + in-flight "
+                f"reserve {_admitting_inflight_mib:.0f} MiB"
+            )
+            return await _send_json(
+                send, 503,
+                {"error": {"message": detail, "type": "admission_timeout", "code": 503}},
+                [(b"retry-after", b"5")],
+            )
         try:
-            if held > 0:
-                scope.setdefault("state", {})["ds41_admit_held_ms"] = round(held * 1000)
             return await self.app(scope, receive, send)
         finally:
             _release_admit_slot(reserve_mib)
@@ -207,7 +299,8 @@ def install_admission(app):
     _log(
         f"admission armed via {via} (floor {ADMIT_FLOOR_MIB:.0f} MiB, "
         f"max wait {ADMIT_MAX_WAIT_S:.0f} s, reserve {ADMIT_RESERVE_PER_MIB:.0f} "
-        f"MiB/MiB max {ADMIT_RESERVE_MAX_MIB:.0f} MiB, pid {os.getpid()})"
+        f"MiB/MiB max {ADMIT_RESERVE_MAX_MIB:.0f} MiB; fifo queue, timeout 503, "
+        f"state {ADMISSION_STATE_PATH}, pid {os.getpid()})"
     )
     return out
 

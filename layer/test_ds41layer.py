@@ -6,6 +6,7 @@ Run: python3 layer/test_ds41layer.py
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import types
@@ -50,11 +51,21 @@ class AdmissionTests(unittest.TestCase):
         self.orig_avail = ds41layer._avail_mib
         self.orig_install = ds41layer.install_admission
         ds41layer._admitting_inflight_mib = 0.0
+        ds41layer._admitting_inflight_count = 0
+        ds41layer._admit_waiters.clear()
+        ds41layer._admit_wait_count = 0
+        ds41layer._admit_timeout_count = 0
+        ds41layer._admit_longest_wait_ms = 0.0
 
     def tearDown(self):
         ds41layer._avail_mib = self.orig_avail
         ds41layer.install_admission = self.orig_install
         ds41layer._admitting_inflight_mib = 0.0
+        ds41layer._admitting_inflight_count = 0
+        ds41layer._admit_waiters.clear()
+        ds41layer._admit_wait_count = 0
+        ds41layer._admit_timeout_count = 0
+        ds41layer._admit_longest_wait_ms = 0.0
 
     def test_room_high_does_not_wait(self):
         ds41layer._avail_mib = lambda: 5000.0
@@ -75,6 +86,11 @@ class AdmissionTests(unittest.TestCase):
     def test_unreadable_meminfo_fails_open(self):
         ds41layer._avail_mib = lambda: -1.0
         self.assertEqual(run(ds41layer._wait_for_room()), 0.0)
+        admitted, held = run(ds41layer._acquire_admit_slot(50.0))
+        self.assertTrue(admitted)
+        self.assertLess(held, 0.01)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 50.0)
+        ds41layer._release_admit_slot(50.0)
 
     def test_request_reserve_scales_with_body_size(self):
         scope_2m = {"type": "http", "headers": [(b"content-length", b"2097152")]}
@@ -84,10 +100,15 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(ds41layer._request_reserve_mib({"type": "http"}), 1024.0)
 
     def test_second_large_request_waits_for_headroom_reservation(self):
-        ds41layer._avail_mib = lambda: 1200.0
-        self.assertLess(run(ds41layer._acquire_admit_slot(500.0)), 0.01)
+        values = iter([1200.0, 1200.0, 1200.0, 1500.0, 1500.0])
+        ds41layer._avail_mib = lambda: next(values, 1500.0)
+        admitted, held = run(ds41layer._acquire_admit_slot(500.0))
+        self.assertTrue(admitted)
+        self.assertLess(held, 0.01)
         self.assertEqual(ds41layer._admitting_inflight_mib, 500.0)
-        self.assertGreater(run(ds41layer._acquire_admit_slot(500.0)), 0.01)
+        admitted, held = run(ds41layer._acquire_admit_slot(500.0))
+        self.assertTrue(admitted)
+        self.assertGreater(held, 0.01)
         self.assertEqual(ds41layer._admitting_inflight_mib, 1000.0)
         ds41layer._release_admit_slot(500.0)
         self.assertEqual(ds41layer._admitting_inflight_mib, 500.0)
@@ -102,13 +123,138 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(app.calls, 1)
         self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
 
+    def test_timeout_makes_a_503_without_reserving(self):
+        ds41layer._avail_mib = lambda: 500.0
+        app = FakeApp()
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "path": "/v1/chat/completions"}
+        run(ds41layer.AdmitMiddleware(app)(scope, None, send))
+        self.assertEqual(app.calls, 0)
+        self.assertEqual(sent[0]["status"], 503)
+        self.assertEqual(dict(sent[0]["headers"])[b"retry-after"], b"5")
+        body = json.loads(sent[1]["body"])
+        self.assertEqual(body["error"]["type"], "admission_timeout")
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
+        self.assertEqual(ds41layer._admitting_inflight_count, 0)
+        self.assertEqual(ds41layer._admit_timeout_count, 1)
+        self.assertEqual(ds41layer._admit_wait_count, 1)
+        self.assertGreaterEqual(ds41layer._admit_longest_wait_ms, 30.0)
+        self.assertEqual(len(ds41layer._admit_waiters), 0)
+
+    def test_fifo_waiters_and_no_barging(self):
+        old_wait = ds41layer.ADMIT_MAX_WAIT_S
+        ds41layer.ADMIT_MAX_WAIT_S = 1.0
+        try:
+            self._fifo_waiters_and_no_barging()
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S = old_wait
+
+    def _fifo_waiters_and_no_barging(self):
+        ds41layer._avail_mib = lambda: 1090.0
+        admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
+        self.assertTrue(admitted)
+        order = []
+
+        async def scenario():
+            async def waiter(name):
+                got, _held = await ds41layer._acquire_admit_slot(100.0)
+                if got:
+                    order.append(name)
+                return got
+
+            first = asyncio.create_task(waiter("first"))
+            await asyncio.sleep(0.02)
+            second = asyncio.create_task(waiter("second"))
+            await asyncio.sleep(0.04)
+            self.assertEqual(order, [])
+            ds41layer._release_admit_slot(100.0)
+            newcomer = asyncio.create_task(waiter("newcomer"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(order, ["first"])
+            ds41layer._release_admit_slot(100.0)
+            await asyncio.sleep(0.05)
+            self.assertEqual(order, ["first", "second"])
+            ds41layer._release_admit_slot(100.0)
+            await asyncio.sleep(0.05)
+            self.assertEqual(order, ["first", "second", "newcomer"])
+            ds41layer._release_admit_slot(100.0)
+            self.assertEqual(await asyncio.gather(first, second, newcomer), [True, True, True])
+
+        run(scenario())
+        self.assertEqual(len(ds41layer._admit_waiters), 0)
+        self.assertEqual(ds41layer._admit_wait_count, 3)
+
+    def test_cancelled_waiter_is_removed(self):
+        old_wait = ds41layer.ADMIT_MAX_WAIT_S
+        ds41layer.ADMIT_MAX_WAIT_S = 1.0
+        try:
+            self._cancelled_waiter_is_removed()
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S = old_wait
+
+    def _cancelled_waiter_is_removed(self):
+        ds41layer._avail_mib = lambda: 1090.0
+        admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
+        self.assertTrue(admitted)
+
+        async def scenario():
+            task = asyncio.create_task(ds41layer._acquire_admit_slot(100.0))
+            await asyncio.sleep(0.03)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self.assertEqual(len(ds41layer._admit_waiters), 0)
+            ds41layer._release_admit_slot(100.0)
+            admitted, _ = await ds41layer._acquire_admit_slot(100.0)
+            self.assertTrue(admitted)
+            ds41layer._release_admit_slot(100.0)
+
+        run(scenario())
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
+        self.assertEqual(ds41layer._admit_wait_count, 1)
+
+    def test_admission_state_endpoint_bypasses_queue(self):
+        ds41layer._avail_mib = lambda: 5000.0
+        app = FakeApp()
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "path": "/v1/admission", "method": "GET"}
+        run(ds41layer.AdmitMiddleware(app)(scope, None, send))
+        self.assertEqual(app.calls, 0)
+        self.assertEqual(sent[0]["status"], 200)
+        body = json.loads(sent[1]["body"])
+        for key in ("floor_mib", "reserve_per_mib", "reserve_max_mib",
+                    "inflight_reserve_mib", "busy_count", "waiters",
+                    "wait_count", "timeout_count", "longest_wait_ms"):
+            self.assertIn(key, body)
+        self.assertEqual(body["waiters"], 0)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
+
     def test_generation_paths_held_only_when_low(self):
         ds41layer._avail_mib = lambda: 500.0
         app = FakeApp()
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
         mw = ds41layer.AdmitMiddleware(app)
         scope = {"type": "http", "path": "/v1/chat/completions"}
-        run(mw(scope, None, None))
-        self.assertEqual(app.calls, 1)
+        run(mw(scope, None, send))
+        self.assertEqual(app.calls, 0)
+        self.assertEqual(sent[0]["status"], 503)
+        self.assertIn(b"retry-after", dict(sent[0]["headers"]))
+        body = json.loads(sent[1]["body"])
+        self.assertEqual(body["error"]["type"], "admission_timeout")
         self.assertIn("ds41_admit_held_ms", scope["state"])
 
     def test_health_is_never_held(self):

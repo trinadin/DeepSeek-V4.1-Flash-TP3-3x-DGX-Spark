@@ -1,5 +1,18 @@
 # Validation
 
+## 2.5.0 — hardened admission queue and floor 2000
+
+The admission layer adds FIFO waiting, timeout 503 with Retry-After 5, and
+GET /v1/admission. The first 1M decode returned HTTP 400 because the shortened
+README changed the decode-depth prompt text; the probe now uses a stable
+prose snapshot of the previous README instead of the live README. A re-run
+measured 53/1 (c64 .953×, accepted like v2.4.0). The floor 2500→2000 build
+then passed **54/0**. After adoption, `/v1/admission` reports floor 2000; four
+410K-token chats gave one queued request and MemAvailable
+3,295,200→min2,398,248→3,333,504 kB (3218→2342→3255 MiB), no OOM. A
+floor-1500 follow-up scored 52/2 (c64 0.940×, 1M decode 0.958×) and was not
+adopted; the floor-2000 build was restored.
+
 ## 2.4.0 — graph 96 and in-flight admission reservation
 
 The current v2.4.0 gate ran the full 64-sequence card against the v2.3.0

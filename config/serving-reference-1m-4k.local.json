@@ -6,7 +6,7 @@
   "set": {
     "environment": {
       "DS41_ADMIT": "1",
-      "DS41_ADMIT_FLOOR_MIB": 2500,
+      "DS41_ADMIT_FLOOR_MIB": 2000,
       "DS41_ADMIT_MAX_WAIT_S": 1800,
       "DS41_ADMIT_POLL_MS": "250",
       "DS41_TRIM": "1",
@@ -165,5 +165,5 @@
     "--long-prefill-token-threshold": "3072",
     "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}"
   },
-  "notes": "Three-Spark TP3, 1M context, 64 sequences, batch 4096, long-prefill threshold 3072, CUDA graph ceiling 96, admission floor 2500 MiB. Admission reserves in-flight memory as 256 MiB per MiB of request body (cap 1024 MiB). MoonMath 1214 checkpoint; DSpark k=5 adaptive; one renderer tokenizer worker; stock 4 KiB kernel; no host surgery."
+  "notes": "v2.5.0: hardened admission layer (FIFO waiters, timeout 503 with Retry-After 5, /v1/admission counters), admission floor 2000 MiB (was 2500). Graph ceiling 96, batch 4096, long-prefill threshold 3072, reservation 256 MiB per MiB of request body capped at 1024 MiB, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
 }

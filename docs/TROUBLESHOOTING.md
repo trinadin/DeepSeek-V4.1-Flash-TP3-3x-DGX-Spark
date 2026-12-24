@@ -109,13 +109,15 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   the answer; 32 tokens often ends inside the thinking block. The answer may be
   in `reasoning` rather than `content` when thinking is on.
 - A request that arrives when MemAvailable is below the admission floor
-  (2500 MiB) — or below the floor plus in-flight reservations — is held in the
-  event loop, not refused; it proceeds when room is available or after 1800 s.
-  Each admitted chat request reserves 256 MiB per MiB of request body (capped
-  at 1024 MiB; missing Content-Length takes the maximum). The layer logs
-  `held a request ... ms` (throttled) with the in-flight reserve. `/health` and
-  `/metrics` answer during the hold. A very long hold is a signal that the node
-  is under memory pressure; see the guard section.
+  (2000 MiB) — or below the floor plus in-flight reservations — is held in the
+  event loop; it proceeds when room is available. At 1800 s without room the
+  layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no
+  reservation. Each admitted chat request reserves 256 MiB per MiB of request
+  body (capped at 1024 MiB; missing Content-Length takes the maximum). The
+  layer logs `held a request ... ms` (throttled) with the in-flight reserve.
+  `/health` and `/metrics` answer during the hold; GET `/v1/admission` shows
+  the live waiters and cumulative wait/timeout counters. A very long hold is a
+  signal that the node is under memory pressure; see the guard section.
 - `/health` can answer while a rank is dead after a guard stop; check
   `docker inspect` and the engine log.
 - A prompt over 1,048,576 tokens fails at admission; the concurrency test uses

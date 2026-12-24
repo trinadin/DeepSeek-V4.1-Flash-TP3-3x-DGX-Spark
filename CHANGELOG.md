@@ -4,6 +4,14 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.5.0 — hardened admission queue and floor 2000)** — the admission layer adds a FIFO admission queue, returns JSON 503 `admission_timeout`
+  (Retry-After 5) when the wait limit expires instead of admitting without
+  room, and exposes `GET /v1/admission` counters.
+  The floor drops 2500 → **2000 MiB** on the unchanged graph96/reserve256
+  shape. Full card 54/0. Post-adoption 4×410K-token chat stress: one request
+  queued, MemAvailable min 2342 MiB, no kill. A floor1500 trial failed
+  c64 .940× and 1M decode .958× and was not adopted.
+
 - **2026-12 (v2.4.0 — graph ceiling 96 and in-flight admission reservation)**
   — the CUDA-graph ladder is extended from 64 to **96** rows while keeping
   the 2500 MiB admission floor and the batch-4096 / long-prefill-3072
