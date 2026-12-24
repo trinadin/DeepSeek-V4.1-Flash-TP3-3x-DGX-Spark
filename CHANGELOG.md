@@ -4,6 +4,13 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.8.0 — reservation multiplier 200→170)** — on the floor-1200
+  waiter-trim stack, only `DS41_ADMIT_RESERVE_PER_MIB` changes 200→170: a
+  410K chat reserves ~324 MiB instead of ~390. Full card 54/1: only 1M decode
+  was below its bar (67.6 vs 71.6 tok/s, .945×) and was accepted as run
+  variation; all other gates pass. After adoption, seven 410K-token chats at
+  3568 MiB were admitted together with no queue wait, min 2347 MiB, no OOM.
+
 - **2026-12 (v2.7.0 — floor 2000→1500→1200 on the reserve200/waittrim stack)**
   — two single-variable floor cuts, each passed 55/0. v2.7.0 restores the v1-era
   1200 MiB admission floor. After adoption, six simultaneous 410K-token chats

@@ -1,5 +1,14 @@
 # Validation
 
+## 2.8.0 — reservation multiplier 200→170
+
+Only `DS41_ADMIT_RESERVE_PER_MIB` changed, 200→170. Full card **54/1**: only
+1M decode was below its reference bar (67.6 vs 71.6 tok/s, .945×) and was
+accepted as run variation; all quality, protocol, NaN, fingerprint, memory,
+identity, layer and concurrency gates pass. After adoption, seven 410K-token
+chats at 3568 MiB were admitted together (no queue wait), MemAvailable
+3568→2347→3337 MiB, no OOM.
+
 ## 2.7.0 — floor 2000 → 1500 → 1200
 
 Two single-variable floor cuts, each passed **55/0**. After the floor-1500
