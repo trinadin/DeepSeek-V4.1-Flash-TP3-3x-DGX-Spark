@@ -4,6 +4,14 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.9.0 — reservation 170→150→120, nine deep chats)** — two
+  single-variable reservation steps, both full card 55/0 and both including
+  the 1M decode (80.8 then76.6 tok/s) and 5×1M needle battery. The final
+  `DS41_ADMIT_RESERVE_PER_MIB=120` means ~229 MiB per 410K-token chat.
+  After adoption, nine 410K chats at3223 MiB were admitted together with no
+  queue wait, min2256 MiB, no OOM. Floor1200, graph96, batch4096,
+  threshold3072, waiter-trim and cap1024 unchanged.
+
 - **2026-12 (v2.8.0 — reservation multiplier 200→170)** — on the floor-1200
   waiter-trim stack, only `DS41_ADMIT_RESERVE_PER_MIB` changes 200→170: a
   410K chat reserves ~324 MiB instead of ~390. Full card 54/1: only 1M decode

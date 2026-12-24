@@ -112,7 +112,7 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   (1200 MiB) — or below the floor plus in-flight reservations — is held in the
   event loop; it proceeds when room is available. At 1800 s without room the
   layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no
-  reservation. Each admitted chat request reserves 170 MiB per MiB of request
+  reservation. Each admitted chat request reserves 120 MiB per MiB of request
   body (capped at 1024 MiB; missing Content-Length takes the maximum). When a
   request waits, the layer also calls malloc_trim directly, at most once per
   5 s. The layer logs `held a request ... ms` (throttled) with the in-flight

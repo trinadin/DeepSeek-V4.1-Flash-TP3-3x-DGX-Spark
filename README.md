@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.8.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.9.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,18 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.9.0 changes
+
+- **Reservation multiplier 170 → 150 → 120 MiB per MiB of request body.**
+  Two single-variable steps, both 55/0. A 410K chat now reserves ~229 MiB;
+  cap 1024 MiB, floor1200, graph96, batch4096, threshold3072 and waiter-trim
+  are unchanged.
+- **Validation.** Final card 55/0, including 1M decode 76.6 tok/s after
+  158.6 s (the 5×1M needle and 16×335K battery also pass). After adoption,
+  nine 410K-token chats at 3223 MiB were all admitted together, with a
+  minimum of 2256 MiB and no OOM. The intermediate 150-MiB-per-MiB build
+  served eight 410K chats at 3217 MiB (one waited); its 1M decode was 80.8.
 
 ## What 2.8.0 changes
 
@@ -87,18 +99,18 @@ tokens per stream, temperature 0:
 
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
-| 1 | 64.9 | 64.9 |
-| 4 | 224.6 | 56.2 |
-| 8 | 411.9 | 51.5 |
-| 12 | 528.8 | 44.1 |
-| 16 | 649.7 | 40.6 |
-| 32 | 836.5 | 26.1 |
-| 64 | 933.9 | 14.6 |
+| 1 | 64.8 | 64.8 |
+| 4 | 224.8 | 56.2 |
+| 8 | 403.1 | 50.4 |
+| 12 | 530.8 | 44.2 |
+| 16 | 649.2 | 40.6 |
+| 32 | 781.0 | 24.4 |
+| 64 | 962.9 | 15.0 |
 
 Cold prefill is about **8.4K tok/s** across 64K–940K-token prompts. A single
-1M-context decode (1,035,544 prompt tokens + 512 generated, cold) measures
-**67.6 tok/s** after a **159.1 s** first token; the whole request takes
-166.6 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
+1M-context decode (1,035,695 prompt tokens + 512 generated, cold) measures
+**76.6 tok/s** after a **158.6 s** first token; the whole request takes
+165.3 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
 in the changelog.
 
 ## What is in the profile
@@ -131,7 +143,7 @@ container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
   1200 MiB + the reservation held by requests already in flight**. The
-  reservation is **170 MiB per MiB** of request body (config; library default
+  reservation is **120 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
   maximum. The reservation is released when the response ends. A wait that
   reaches its limit returns JSON **503 `admission_timeout`** with
@@ -145,9 +157,9 @@ container:
 - `/health`, `/metrics` and the model list are never held. Both protections
   are fail-open: a broken hook does not stop a boot.
 
-Measured after v2.8.0 adoption: seven simultaneous 410K-token chats at
-3568 MiB were all admitted together (no queue wait), with MemAvailable at
-3568→2347→3337 MiB and no kill. The head valve drops clean page cache only
+Measured after v2.9.0 adoption: nine simultaneous 410K-token chats at
+3223 MiB were all admitted together (no queue wait), with MemAvailable at
+3223→2256→3246 MiB and no kill. The head valve drops clean page cache only
 when true headroom is low (1400 MiB floor) and never touches engine memory.
 
 ## Requirements
@@ -231,17 +243,15 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 
 ## Validation
 
-- Full 64-sequence card: **54/1** — only 1M decode was below its reference
-  bar (67.6 vs 71.6 tok/s, 0.945×; accepted as run variation); every
-  quality, protocol, NaN, fingerprint, memory, identity, layer and
-  concurrency gate passes.
+- Full 64-sequence card: **55/0** — every quality, protocol, NaN,
+  fingerprint, memory, identity, layer and concurrency gate passes.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: 67.6 tok/s decode after 159.1 s first token.
-  Post-adoption 7×410K-token chat stress admitted all seven together (no
-  queue wait), with a minimum of 2347 MiB available and no memguard kill.
+- A single 1M-context request: 76.6 tok/s decode after 158.6 s first token.
+  Post-adoption 9×410K-token chat stress admitted all nine together (no
+  queue wait), with a minimum of 2256 MiB available and no memguard kill.
 - The memory layer unit tests: 19 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).
 

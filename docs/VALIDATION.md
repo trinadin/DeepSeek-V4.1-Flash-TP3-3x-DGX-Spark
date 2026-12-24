@@ -1,5 +1,14 @@
 # Validation
 
+## 2.9.0 — reservation 170 → 150 → 120
+
+Two single-variable reservation steps, each55/0 and each including 1M decode
+(80.8 then76.6 tok/s) and the 5×1M/16×335K battery. Final
+`DS41_ADMIT_RESERVE_PER_MIB=120` (~229 MiB per410K chat). After adoption,
+nine 410K-token chats at3223MiB were all admitted together (wait_count
+unchanged), MemAvailable 3223→2256→3246MiB, no OOM. An intermediate 150
+build served eight 410K chats at3217MiB (one waited), min2320MiB.
+
 ## 2.8.0 — reservation multiplier 200→170
 
 Only `DS41_ADMIT_RESERVE_PER_MIB` changed, 200→170. Full card **54/1**: only
