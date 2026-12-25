@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.9.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.10.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,16 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.10.0 changes
+
+- **Reservation multiplier 120 → 100 MiB per MiB of request body.** A 410K
+  chat now reserves ~191 MiB; cap 1024 MiB, floor1200, graph96, batch4096,
+  threshold3072 and waiter-trim are unchanged.
+- **Validation.** Full card 55/0. After adoption, nine 410K-token chats at
+  3174 MiB were all admitted together, minimum MemAvailable 2244 MiB, no
+  OOM. A 12-chat demand admitted eleven together and queued one. 1M decode
+  74.1 tok/s after 157.9 s.
 
 ## What 2.9.0 changes
 
@@ -99,18 +109,18 @@ tokens per stream, temperature 0:
 
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
-| 1 | 64.8 | 64.8 |
+| 1 | 64.9 | 64.9 |
 | 4 | 224.8 | 56.2 |
-| 8 | 403.1 | 50.4 |
-| 12 | 530.8 | 44.2 |
-| 16 | 649.2 | 40.6 |
-| 32 | 781.0 | 24.4 |
-| 64 | 962.9 | 15.0 |
+| 8 | 411.6 | 51.5 |
+| 12 | 528.5 | 44.0 |
+| 16 | 649.4 | 40.6 |
+| 32 | 796.3 | 24.9 |
+| 64 | 959.2 | 15.0 |
 
-Cold prefill is about **8.4K tok/s** across 64K–940K-token prompts. A single
-1M-context decode (1,035,695 prompt tokens + 512 generated, cold) measures
-**76.6 tok/s** after a **158.6 s** first token; the whole request takes
-165.3 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
+Cold prefill is about **8.3K tok/s at 64K** and **7.9K tok/s at 940K**. A single
+1M-context decode (1,035,544 prompt tokens + 512 generated, cold) measures
+**74.1 tok/s** after a **157.9 s** first token; the whole request takes
+164.8 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
 in the changelog.
 
 ## What is in the profile
@@ -143,7 +153,7 @@ container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
   1200 MiB + the reservation held by requests already in flight**. The
-  reservation is **120 MiB per MiB** of request body (config; library default
+  reservation is **100 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
   maximum. The reservation is released when the response ends. A wait that
   reaches its limit returns JSON **503 `admission_timeout`** with
@@ -157,9 +167,10 @@ container:
 - `/health`, `/metrics` and the model list are never held. Both protections
   are fail-open: a broken hook does not stop a boot.
 
-Measured after v2.9.0 adoption: nine simultaneous 410K-token chats at
-3223 MiB were all admitted together (no queue wait), with MemAvailable at
-3223→2256→3246 MiB and no kill. The head valve drops clean page cache only
+Measured after v2.10.0 adoption: nine simultaneous 410K-token chats at
+3174 MiB were all admitted together (no queue wait), with MemAvailable at
+3174→2244→3157 MiB and no kill; a 12-chat demand admitted eleven at
+once and one waited. The head valve drops clean page cache only
 when true headroom is low (1400 MiB floor) and never touches engine memory.
 
 ## Requirements
@@ -249,9 +260,9 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: 76.6 tok/s decode after 158.6 s first token.
+- A single 1M-context request: 74.1 tok/s decode after 157.9 s first token.
   Post-adoption 9×410K-token chat stress admitted all nine together (no
-  queue wait), with a minimum of 2256 MiB available and no memguard kill.
+  queue wait), with a minimum of 2244 MiB available and no memguard kill.
 - The memory layer unit tests: 19 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).
 

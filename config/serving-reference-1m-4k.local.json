@@ -15,7 +15,7 @@
       "DS41_TRIM_POLL_S": "10",
       "DS41_TRIM_IDLE_POLLS": "3",
       "DS41_COPY_SLICE": "1",
-      "DS41_ADMIT_RESERVE_PER_MIB": 120
+      "DS41_ADMIT_RESERVE_PER_MIB": 100
     },
     "model": "v41-flash-1214-moonmath",
     "models": {
@@ -166,5 +166,5 @@
     "--long-prefill-token-threshold": "3072",
     "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}"
   },
-  "notes": "v2.9.0: admission floor 1200 MiB, reservation multiplier 120 MiB per MiB of request body (cap 1024), FIFO queue, timeout 503/Retry-After 5, GET /v1/admission, waiter-triggered malloc_trim (5 s throttle). Graph ceiling 96, batch 4096, long-prefill threshold 3072, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
+  "notes": "v2.10.0: admission floor 1200 MiB, reservation multiplier 100 MiB per MiB of request body (cap 1024), FIFO queue, timeout 503/Retry-After 5, GET /v1/admission, waiter-triggered malloc_trim (5 s throttle). Graph ceiling 96, batch 4096, long-prefill threshold 3072, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
 }

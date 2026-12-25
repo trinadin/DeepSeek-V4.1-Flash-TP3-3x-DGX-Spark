@@ -1,5 +1,13 @@
 # Validation
 
+## 2.10.0 — reservation 120→100
+
+One single-variable step on the 2.9.0 stack. Full card **55/0**. After
+adoption nine 410K-token chats at 3174 MiB were admitted together (min
+MemAvailable 2244 MiB, no OOM); a 12-chat demand admitted eleven together
+and queued one. 1M decode 74.1 tok/s after 157.9 s; 5×1M and 16×335K
+needle batteries pass.
+
 ## 2.9.0 — reservation 170 → 150 → 120
 
 Two single-variable reservation steps, each55/0 and each including 1M decode
