@@ -4,6 +4,13 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.11.0 — reservation 100→80)** — one reservation cut on the
+  same floor-1200 waiter-trim stack. Full card 54/1: only c64 below its
+  reference (.945×), accepted as single-card variation. After adoption nine
+  410K chats were admitted together (min 2555 MiB); a fresh-salt 14-chat
+  demand admitted all fourteen together (min 2162 MiB). 1M decode 81.7
+  tok/s after 158.4 s.
+
 - **2026-12 (v2.10.0 — reservation 120→100)** — one single-variable
   reservation cut on the same floor-1200 waiter-trim stack. Full card
   55/0. After adoption nine 410K chats were all admitted together, min

@@ -1,5 +1,15 @@
 # Validation
 
+## 2.11.0 — reservation 100→80
+
+One single-variable reservation cut on the floor-1200 waiter-trim stack.
+Full card **54/1**: only c64 was below its reference (903.1 vs 955.8
+tok/s, .945×), accepted as single-card variation; the other quality,
+protocol, NaN, fingerprint, memory, identity, layer and concurrency gates
+pass. After adoption nine 410K chats admitted together (min 2555 MiB); a
+fresh-salt 14×410K demand admitted all fourteen together (min 2162 MiB),
+wait_count unchanged. 1M decode 81.7 tok/s after 158.4 s.
+
 ## 2.10.0 — reservation 120→100
 
 One single-variable step on the 2.9.0 stack. Full card **55/0**. After

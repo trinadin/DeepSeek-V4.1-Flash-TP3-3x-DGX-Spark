@@ -56,7 +56,7 @@ parts that define this serving posture:
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
   PID 1. It restores the front-door admission (floor 1,200 MiB, FIFO waits),
-  adds an in-flight reservation (100 MiB per MiB of request body in this
+  adds an in-flight reservation (80 MiB per MiB of request body in this
   recipe; capped at 1024 MiB), returns a JSON 503 with Retry-After 5 when the
   wait limit expires, and runs the API-server `malloc_trim` (idle 30 s, forced
   every 60 s while at most 64 requests run, plus an immediate attempt when
