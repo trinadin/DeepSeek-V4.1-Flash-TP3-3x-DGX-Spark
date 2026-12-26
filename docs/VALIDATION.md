@@ -1,14 +1,14 @@
 # Validation
 
-## 2.12.0 — candidate88 full-head prefill and KV 4,228,453
+## 2.13.0 — reversion to v2.11 (no full-head)
 
-Candidate88 r9e + `sp_prefill.uneven_full_heads=true`, KV budget
-4,026,531,840 bytes; reserve80 and floor1200 unchanged. First card had
-outlier c8/c16 reps. Pre-registered repeat: **55/0**. c1..64 =
-68.3 / 239.1 / 431.4 / 561.0 / 667.6 / 774.5 / 962.4; prefill64K10298,
-420K10304,940K9814 tok/s;1M87.8 tok/s @134.6s. After reboot 9×410K all
-admitted (one1.3ms poll retry,min2109MiB). Fresh-salt14×410K at ~2.0GiB
-admitted5 immediately,queued the rest,longest362.8s,min1893MiB,no timeout/OOM.
+v2.12.0 (candidate88 r9e + full-head, 4,026,531,840-byte KV) passed its repeat
+card 55/0 but had only ~1.9 GiB idle memory. Under live traffic the
+memory-guard killed the engine twice (steady service and first restart), so
+the recipe returns to the v2.11 no-full-head stack: full 5.49M-token KV,
+reserve80/MiB, floor1200, waiter-trim. The v2.11 validation applies: full
+card 54/1 (only c64), 9×410K and fresh-salt 14×410K all admitted, idle
+memory about 3.2 GiB.
 
 ## 2.11.0 — reservation 100→80
 
