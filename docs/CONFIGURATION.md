@@ -6,7 +6,7 @@ The recipe contributes three config files, a memory layer and a host valve:
 |---|---|
 | `config/nodes.json` | the three-node site map: SSH user, management names/addresses, management interfaces, RoCE HCAs and link subnets |
 | `config/site.json` | the default shape (`tp3-triangle`) and the site-wide fan-control switch |
-| `config/serving-reference-1m-4k.local.json` | the serving layer; extends the reference's `config/cluster.json` and `tp3-triangle` |
+| `config/serving-reference-1m-4k.local.json` | the serving layer; extends the candidate88 `tp3-triangle` profile |
 | `layer/` | `.pth` site hook for front-door admission and API-server trim (mounted into the container) |
 | `tools/mem-floor-valve.sh`, `tools/vm-drop-caches`, `tools/mem-floor-valve.service` | the head page-cache valve and its root helper |
 
@@ -60,10 +60,10 @@ interface, kernel and page size, and the image content.
 
 The shape name selects the reference's triangle topology. `fan_control` is set
 to `false` because not every host runs the reference's fan-floor control; the
-reference skips the fan checks when false. The layer's `extends.config` points
-at `config/cluster.json` and `extends.shape` at `tp3-triangle`, so it inherits
-the reference's transport, NCCL and scheduler defaults and overrides only the
-fields listed below.
+reference skips the fan checks when false. The layer's `extends.config` points at
+`experiments/2026-12-22-candidate-88-performance/tp3-triangle.json` and
+`extends.shape` at `tp3-triangle`, so it inherits that candidate profile's
+transport and scheduler defaults and overrides only the fields below.
 
 ## Serving layer (`serving-reference-1m-4k.local.json`)
 
@@ -75,7 +75,7 @@ fields listed below.
 | `sizing.max_model_len` | 1048576 | full 1M context |
 | `sizing.max_num_seqs` | 64 | 64 concurrent sequences (the bootable cap at the 2 GiB startup guard) |
 | `sizing.max_num_batched_tokens` | 4096 | batch step for prefill/decode balance |
-| `sizing.kv_cache_memory_bytes` | 5268045824 | KV budget; the engine reports 5,485,052 tokens |
+| `sizing.kv_cache_memory_bytes` | 4026531840 | KV budget; the engine reports 4,228,453 tokens |
 | `sizing.prefix_cache_retention_interval` | 512 | retained prompt-cache prefix |
 | `host.memguard_gib` | **1** | steady kill line on each node |
 | `host.memguard_warn_gib` | **2** | steady warning line; reports only, never kills |
@@ -103,7 +103,7 @@ change:
 - `--port 8600` — the serving port; if it changes, update `deployment.ready_url`
   and every client URL.
 - `--max-model-len 1048576`, `--max-num-seqs 64`, a sparse 13-size `cudagraph_capture_sizes` ladder ending at 96 rows,
-  `--max-num-batched-tokens 4096`, `--long-prefill-token-threshold 3072`, `--kv-cache-memory-bytes 5268045824`,
+  `--max-num-batched-tokens 4096`, `--long-prefill-token-threshold 3072`, `--kv-cache-memory-bytes 4026531840`,
   `--max-parallel-prefills 1` — the shape.
 - `--speculative-config` — DSpark k=5 adaptive verification.
 - `--renderer-num-workers 1` — the tokenizer thread setting. Raising it lets

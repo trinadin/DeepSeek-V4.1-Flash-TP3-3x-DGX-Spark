@@ -31,7 +31,7 @@ different snapshot name fails the mount or the first serve argument.
 
 ## Image missing or content mismatch
 
-The local build creates `spark-ds41f:1221`; it is not pulled from a registry. If
+The local build creates `spark-ds41f:exp-candidate-88-performance-r9e`; it is not pulled from a registry. If
 a node lacks the image, run `build image --apply` on the head and `cluster sync
 --apply`. A content mismatch across nodes is a real failure: rebuild or re-sync
 rather than using an image from a different reference commit or a different

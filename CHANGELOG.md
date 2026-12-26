@@ -4,6 +4,16 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.12.0 — full-head prefill, candidate88)** — updated the
+  vLLM stack to candidate88 r9e and enabled `sp_prefill.uneven_full_heads`
+  on all three nodes. KV budget 5,268,045,824→4,026,531,840 bytes
+  (5,485,052→4,228,453 tokens) on reserve80/floor1200. Repeat card 55/0:
+  c1..64=68.3/239.1/431.4/561.0/667.6/774.5/962.4, prefill 10.3K@64K
+  and 9.8K@940K, 1M decode87.8@134.6s. Post-adopt: 9×410K all admitted
+  (min2109MiB); fresh-salt14× at ~2.0GiB admitted5 and queued the rest,
+  longest362.8s, min1893MiB, no timeout/OOM. v2.11.0 (no full-head,
+  5.49M-token KV) is the fallback with roomier concurrency.
+
 - **2026-12 (v2.11.0 — reservation 100→80)** — one reservation cut on the
   same floor-1200 waiter-trim stack. Full card 54/1: only c64 below its
   reference (.945×), accepted as single-card variation. After adoption nine

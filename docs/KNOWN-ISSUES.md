@@ -1,11 +1,11 @@
 # Known issues and limits
 
-- **No registry image.** `spark-ds41f:1221` is built locally from the pinned
+- **No registry image.** `spark-ds41f:exp-candidate-88-performance-r9e` is built locally from the pinned
   reference; there is no pullable digest. The build is native and can take
   time. Image IDs differ by Docker store even when content matches; use the
   reference content check.
 - **Standard Spark, 4 KiB full shape.** The 4 KiB kernel (`7.0.0-1027-nvidia`,
-  4096-byte pages) with the full 1M / 64-sequence / 5.27 GB-KV combination is
+  4096-byte pages) with the full 1M / 64-sequence / 4.03 GB-KV combination is
   not the reference's release-qualified shape: the reference runs the 1M
   triangle on its 64 KiB + memory-saver path, and its 4 KiB profile is a
   smaller context/sequence shape. This recipe keeps the full shape on the stock

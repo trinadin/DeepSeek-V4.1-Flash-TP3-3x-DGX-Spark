@@ -1,6 +1,6 @@
 {
   "extends": {
-    "config": "config/cluster.json",
+    "config": "experiments/2026-12-22-candidate-88-performance/tp3-triangle.json",
     "shape": "tp3-triangle"
   },
   "set": {
@@ -15,7 +15,9 @@
       "DS41_TRIM_POLL_S": "10",
       "DS41_TRIM_IDLE_POLLS": "3",
       "DS41_COPY_SLICE": "1",
-      "DS41_ADMIT_RESERVE_PER_MIB": 80
+      "DS41_ADMIT_RESERVE_PER_MIB": 80,
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "model": "v41-flash-1214-moonmath",
     "models": {
@@ -29,7 +31,7 @@
       "max_model_len": 1048576,
       "max_num_seqs": 64,
       "max_num_batched_tokens": 4096,
-      "kv_cache_memory_bytes": 5268045824,
+      "kv_cache_memory_bytes": 4026531840,
       "prefix_cache_retention_interval": 512
     },
     "host": {
@@ -154,7 +156,10 @@
     ],
     "lite": false,
     "ultra": false,
-    "kv_offload": false
+    "kv_offload": false,
+    "sp_prefill": {
+      "uneven_full_heads": true
+    }
   },
   "unset": [
     "glp"
@@ -164,7 +169,8 @@
     "--max-num-batched-tokens": "4096",
     "--max-cudagraph-capture-size": "96",
     "--long-prefill-token-threshold": "3072",
-    "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}"
+    "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}",
+    "--kv-cache-memory-bytes": "4026531840"
   },
-  "notes": "v2.11.0: admission floor 1200 MiB, reservation multiplier 80 MiB per MiB of request body (cap 1024), FIFO queue, timeout 503/Retry-After 5, GET /v1/admission, waiter-triggered malloc_trim (5 s throttle). Graph ceiling 96, batch 4096, long-prefill threshold 3072, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
+  "notes": "v2.12.0: vLLM candidate88 r9e with full-head prefill on TP3, KV 4026531840 bytes (4228453 tokens), admission floor 1200 MiB, reservation 80 MiB per MiB of body, FIFO+503+state, waiter-trim, graph96,batch4096,threshold3072,trim60/64,valve1400."
 }

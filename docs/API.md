@@ -52,7 +52,7 @@ curl -s http://spark-head:8600/v1/chat/completions \
   `top_p: 1.0`; pass explicit values for deterministic or greedy runs. The
   determinism gate used a constrained prompt and repeated requests.
 - **Limits.** `max_model_len` is 1,048,576; `max_num_seqs` is 64. The KV budget
-  is 5.27 GB (5,485,052 tokens), so five full-1M requests fit with margin. The
+  is 4.03 GB (4,228,453 tokens), so four full-1M requests fit with margin. The
   layer sets `--max-num-batched-tokens 4096` and one renderer tokenizer thread.
 - **Tools.** The reference enables the DeepSeek V4.1 tool-call parser and auto
   tool choice; `tool_calls` and `finish_reason` follow the OpenAI shape. The
@@ -64,8 +64,8 @@ curl -s http://spark-head:8600/v1/chat/completions \
 
 ## Metrics
 
-The fields used by the validation are `kv_cache_size_tokens` (5,485,052) and
-`kv_cache_max_concurrency` (~5.23). The engine also exposes the standard vLLM
+The fields used by the validation are `kv_cache_size_tokens` (4,228,453) and
+`kv_cache_max_concurrency` (~4.03). The engine also exposes the standard vLLM
 request, queue and token counters. A guard stop on a rank makes `/health` fail;
 `/metrics` may be unreachable at the same time. Check both endpoints and the
 container state when diagnosing a failed request.

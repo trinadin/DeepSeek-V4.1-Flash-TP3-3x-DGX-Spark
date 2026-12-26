@@ -4,7 +4,7 @@
 
 1. **The reference engine and image build** —
    [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-   at commit `4167330a5ed427130c5c40873842bafc83b9b189`. It supplies the
+   at commit `c815a3bfd1a6c8ed496761c0a0fb7848f5e63409`. It supplies the
    `bin/spark` CLI, the `config/cluster.json` shape definitions, the pinned
    vLLM 0.35 source, the TileLang kernels, the DSpark implementation, the
    Docker image build, the per-node memory guards and the tested launch
@@ -20,9 +20,9 @@
 
 | piece | pin |
 |---|---|
-| reference project | `christopherowen/spark-ds41f` at `4167330a5ed427130c5c40873842bafc83b9b189` |
-| upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 24 thin seam patches |
-| reference release | `spark-ds41f:1221` |
+| reference project | `christopherowen/spark-ds41f` at `c815a3bfd1a6c8ed496761c0a0fb7848f5e63409` |
+| upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with candidate88 performance series patches |
+| reference release | `spark-ds41f:exp-candidate-88-performance-r9e` |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | base model | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`, revision `436dfd65` |
 
@@ -40,8 +40,9 @@ parts that define this serving posture:
   HCA per peer.
 - **Context and batch** — `max_model_len 1048576`, `max_num_seqs 64`,
   `max_num_batched_tokens 4096`, `--max-parallel-prefills 1`.
-- **KV** — 5,268,045,824 bytes of KV budget, which the engine reports as
-  **5,485,052 tokens**, 5.23× a full 1M request. Prompt-cache retention is 512
+- **KV** — 4,026,531,840 bytes of KV budget, which the engine reports as
+  **4,228,453 tokens**, 4.03× a full 1M request. Full-head prefill on all three
+  nodes uses the remaining memory. Prompt-cache retention is 512
   tokens.
 - **Decode** — DSpark with five speculative tokens, tensor-parallel draft 3,
   adaptive verification enabled. The adaptive row-cost parameters are the

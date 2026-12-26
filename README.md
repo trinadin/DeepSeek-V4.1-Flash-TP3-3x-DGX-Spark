@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.11.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.12.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,22 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.12.0 changes
+
+- **Candidate88 performance vLLM + full-head prefill on three nodes.**
+  `sp_prefill.uneven_full_heads=true` lets every node compute all 64 heads
+  when prefill rows are large. The KV cache budget is reduced from
+  5,268,045,824 to 4,026,531,840 bytes (5,485,052→4,228,453 tokens), and
+  the admission reservation stays at 80 MiB/MiB, floor 1200.
+- **Validation.** Full card 55/0 on the repeat (first card had outlier c8/c16
+  reps; repeat passed): c1..64 = 68.3 / 239.1 / 431.4 / 561.0 / 667.6 /
+  774.5 / 962.4; prefill 10.3K tok/s at 64K and 9.8K at 940K; 1M decode
+  87.8 tok/s after 134.6 s. Nine 410K chats were all admitted; a fresh-salt
+  14-chat demand at ~2.0 GiB admitted five and queued the rest, min 1893 MiB,
+  no OOM.
+- The previous v2.11.0 no-full-head stack remains the roomier fallback: its
+  5.49M-token KV pool and 80 MiB/MiB reservation admitted all 14×410K.
 
 ## What 2.11.0 changes
 
@@ -122,29 +138,29 @@ tokens per stream, temperature 0:
 
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
-| 1 | 64.9 | 64.9 |
-| 4 | 224.6 | 56.2 |
-| 8 | 410.4 | 51.3 |
-| 12 | 528.3 | 44.0 |
-| 16 | 644.1 | 40.3 |
-| 32 | 766.2 | 23.9 |
-| 64 | 903.1 | 14.1 |
+| 1 | 68.3 | 68.3 |
+| 4 | 239.1 | 59.8 |
+| 8 | 431.4 | 53.9 |
+| 12 | 561.0 | 46.8 |
+| 16 | 667.6 | 41.7 |
+| 32 | 774.5 | 24.2 |
+| 64 | 962.4 | 15.0 |
 
-Cold prefill is about **8.4K tok/s at 64K** and **7.9K tok/s at 940K**. A single
-1M-context decode (1,035,544 prompt tokens + 512 generated, cold) measures
-**81.7 tok/s** after a **158.4 s** first token; the whole request takes
-164.7 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
+Cold prefill is about **10.3K tok/s at 64K** and **9.8K tok/s at 940K**. A single
+1M-context decode (1,035,393 prompt tokens + 512 generated, cold) measures
+**87.8 tok/s** after a **134.6 s** first token; the whole request takes
+140.4 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
 in the changelog.
 
 ## What is in the profile
 
 | item | value |
 |---|---|
-| reference | `spark-ds41f:1221`, commit `4167330a5ed427130c5c40873842bafc83b9b189` |
-| upstream | canonical vLLM 0.35 (`f07ca06331e1`) + 24 seam patches; TileLang kernels |
+| reference | `spark-ds41f:exp-candidate-88-performance-r9e`, commit `c815a3bfd1a6c8ed496761c0a0fb7848f5e63409` |
+| upstream | canonical vLLM 0.35 (`f07ca06331e1`) + candidate88 performance series; TileLang kernels |
 | model | MoonMath 1214 uncensored, native checkpoint (no re-quantization) |
 | context / sequences | 1,048,576 / 64 |
-| KV | 5,268,045,824 bytes; 5,485,052 tokens at 1M (5.23×) |
+| KV | 4,026,531,840 bytes; 4,228,453 tokens at 1M (4.03×) |
 | batch / prefill threshold | `--max-num-batched-tokens 4096`; long-prefill threshold 3072 |
 | decode | DSpark k=5 adaptive; one renderer tokenizer worker |
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
@@ -180,11 +196,14 @@ container:
 - `/health`, `/metrics` and the model list are never held. Both protections
   are fail-open: a broken hook does not stop a boot.
 
-Measured after v2.11.0 adoption: nine simultaneous 410K-token chats at
-3581 MiB were all admitted together (no queue wait), with MemAvailable at
-3581→2555→3283 MiB and no kill. A fresh-salt 14-chat demand then admitted
-all fourteen together, minimum MemAvailable 2162 MiB. The head valve drops clean page cache only
-when true headroom is low (1400 MiB floor) and never touches engine memory.
+Measured after v2.12.0 reboot: nine simultaneous 410K-token chats were all
+admitted, with MemAvailable at 2412→2109 MiB and no kill (one poll-sized
+1.3 ms retry). At the ~2.0 GiB post-full-head idle margin, a fresh-salt
+14-chat demand admitted five immediately and queued the rest (longest wait
+362.8 s), while the minimum stayed 1893 MiB with no timeout or OOM. This is
+the full-head trade: +24% cold prefill for a smaller idle margin and less
+heavy-demand concurrency. The head valve drops clean page cache only when
+true headroom is low (1400 MiB floor) and never touches engine memory.
 
 ## Requirements
 
@@ -194,7 +213,7 @@ when true headroom is low (1400 MiB floor) and never touches engine memory.
   free disk per node.
 - The full MoonMath 1214 checkpoint at
   `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on every node.
-- The reference project at commit `4167330a5ed427130c5c40873842bafc83b9b189`.
+- The reference project at commit `c815a3bfd1a6c8ed496761c0a0fb7848f5e63409`.
   The image is built locally from that checkout; no registry image is used.
 - The head needs to be able to run `/usr/local/sbin/vm-drop-caches` without a
   prompt for the page-cache valve.
@@ -207,7 +226,7 @@ in `config/nodes.json` with the site's SSH user and hostnames.
 ```sh
 git clone https://github.com/christopherowen/spark-ds41f.git
 cd spark-ds41f
-git checkout 4167330a5ed427130c5c40873842bafc83b9b189
+git checkout c815a3bfd1a6c8ed496761c0a0fb7848f5e63409
 
 cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
 cp /path/to/ds41-flash-tp3-3x-spark/config/site.json config/site.json
@@ -251,7 +270,7 @@ docker logs --tail 200 ds41-flash-tp3 | grep '\[ds41layer\]'
 ```
 
 `/v1/models` lists `uncensored`, `main` and `deepseek-v4.1-flash`.
-`kv_cache_size_tokens` should read 5,485,052 and the concurrency label 5.23.
+`kv_cache_size_tokens` should read 4,228,453 and the concurrency label 4.03.
 The layer logs `admission armed` (including its floor and in-flight
 reservation) and `trim armed` on the head. The engine also logs its startup
 and request lines.
@@ -267,18 +286,18 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 
 ## Validation
 
-- Full 64-sequence card: **54/1** — only c64 was below its reference
-  (903.1 vs 955.8 tok/s, .945×; accepted as single-card variation); all
-  other quality, protocol, NaN, fingerprint, memory, identity, layer and
-  concurrency gates pass.
+- Full 64-sequence card: **55/0** after the repeat. The first card had
+  outlier c8/c16 repetitions; the repeat passed every quality, protocol,
+  NaN, fingerprint, memory, identity, layer and concurrency gate.
+- Full-head prefill: 10.3K tok/s at 64K and 9.8K at 940K; 1M decode
+  87.8 tok/s after 134.6 s. KV capacity is 4,228,453 tokens.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: 81.7 tok/s decode after 158.4 s first token.
-  Post-adoption 9×410K admitted all nine together (no queue wait, min
-  2555 MiB); a fresh-salt 14×410K demand admitted all fourteen together
-  (min 2162 MiB) with no memguard kill.
+- Post-adoption 9×410K admitted all nine (one 1.3 ms retry, min 2109 MiB);
+  a fresh-salt 14×410K demand admitted five immediately and queued the rest
+  (longest wait 362.8 s), with min 1893 MiB and no timeout/OOM.
 - The memory layer unit tests: 19 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).
 

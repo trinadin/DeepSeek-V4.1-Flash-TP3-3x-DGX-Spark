@@ -1,11 +1,11 @@
 # Benchmarks
 
-**Current v2.11.0 numbers are in the README's Performance table.** The
+**Current v2.12.0 numbers are in the README's Performance table.** The
 sections below are the 2.1.0 memory-layer benchmark report kept as history;
-the scoring method and comparisons were not re-run for v2.11.0. The latest
-full card measured c1/c4/c8/c12/c16/c32/c64 = 64.9 / 224.6 / 410.4 / 528.3 /
-644.1 / 766.2 / 903.1 tok/s, 1M decode 81.7 tok/s after 158.4 s, with prefill
-unchanged (v2.4.0 acceptance point: c64 0.953× the gate card, kept in history).
+the scoring method and comparisons were not re-run for v2.12.0. The latest
+full card measured c1/c4/c8/c12/c16/c32/c64 = 68.3 / 239.1 / 431.4 / 561.0 /
+667.6 / 774.5 / 962.4 tok/s, 1M decode 87.8 tok/s after 134.6 s, with prefill
+10.3K at 64K (v2.4.0 acceptance point: c64 0.953× the gate card, kept in history).
 
 
 The 2.1.0 numbers below are from the memory-layer validation run on
@@ -48,7 +48,7 @@ from the engine/kernel move, not from lowering the served shape.
   146–473 s in the memory-layer validation.
 - **Sixteen simultaneous ~335K requests** — 16/16 secrets found; walls about
   31–399 s in the memory-layer validation.
-- **KV capacity** — 5,485,052 tokens at the 1M context, 5.23× one full request.
+- **KV capacity** — 4,228,453 tokens at the 1M context, 4.03× one full request. The no-full-head fallback holds 5,485,052 (5.23×).
 - **Memory** — in the 2.1.0 memory-layer run the head recorder took about 240
   samples of `MemAvailable`; the trough was about **2.3 GiB**, above the 2 GiB
   warning line. Before the tests, after the four-request burst, after 5×1M,

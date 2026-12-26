@@ -128,8 +128,8 @@ systemctl --user is-active mem-floor-valve.service   # head, serving user
 ```
 
 Expected: health 200; `/v1/models` contains `uncensored`, `main` and
-`deepseek-v4.1-flash`; `kv_cache_size_tokens="5485052"`;
-`kv_cache_max_concurrency` about 5.23; container running; the container log
+`deepseek-v4.1-flash`; `kv_cache_size_tokens="4228453"`;
+`kv_cache_max_concurrency` about 4.03; container running; the container log
 shows `[ds41layer] admission armed` and `[ds41layer] trim armed`; the valve unit
 is active on the head. `cluster start` prints the `API ready` and
 `cluster ready` lines and the per-node memguard lines: `startup ... 2 GiB`,

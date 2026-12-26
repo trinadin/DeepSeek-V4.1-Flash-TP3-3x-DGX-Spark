@@ -1,5 +1,15 @@
 # Validation
 
+## 2.12.0 — candidate88 full-head prefill and KV 4,228,453
+
+Candidate88 r9e + `sp_prefill.uneven_full_heads=true`, KV budget
+4,026,531,840 bytes; reserve80 and floor1200 unchanged. First card had
+outlier c8/c16 reps. Pre-registered repeat: **55/0**. c1..64 =
+68.3 / 239.1 / 431.4 / 561.0 / 667.6 / 774.5 / 962.4; prefill64K10298,
+420K10304,940K9814 tok/s;1M87.8 tok/s @134.6s. After reboot 9×410K all
+admitted (one1.3ms poll retry,min2109MiB). Fresh-salt14×410K at ~2.0GiB
+admitted5 immediately,queued the rest,longest362.8s,min1893MiB,no timeout/OOM.
+
 ## 2.11.0 — reservation 100→80
 
 One single-variable reservation cut on the floor-1200 waiter-trim stack.
