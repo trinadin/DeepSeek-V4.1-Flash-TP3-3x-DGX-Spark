@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.13.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.14.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,20 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.14.0 changes
+
+- **Admission floor 1200 → 1500 MiB, nothing else.** At the previous floor
+  the stack still took a memory-guard kill under sustained live traffic, so the
+  floor is raised by 300 MiB. No engine, KV, reservation, or quality change.
+- **Validation:** full card **56/0**, including a hard gate that the card's
+  MemAvailable floor stays at or above the 2 GiB warning line (measured
+  floor 2146 MiB). c1..64 = 64.9 / 224.7 / 411.9 / 527.1 / 648.3 / 772.6 /
+  969.0; prefill 8.5K tok/s at 64K and 8.0K at 940K; 1M decode 80.3 tok/s
+  after 158.1 s. A six-wave sustained soak completed 24/24 with trough
+  MemAvailable 2118.8 MiB and zero timeouts; a cold recovery boot passed and
+  nine 410K-token chats were admitted together.
+- The v2.12.0 full-head attempt remains withdrawn.
 
 ## What 2.13.0 changes
 
@@ -139,17 +153,17 @@ tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 64.9 | 64.9 |
-| 4 | 224.6 | 56.2 |
-| 8 | 410.4 | 51.3 |
-| 12 | 528.3 | 44.0 |
-| 16 | 644.1 | 40.3 |
-| 32 | 766.2 | 23.9 |
-| 64 | 903.1 | 14.1 |
+| 4 | 224.7 | 56.2 |
+| 8 | 411.9 | 51.5 |
+| 12 | 527.1 | 43.9 |
+| 16 | 648.3 | 40.5 |
+| 32 | 772.6 | 24.1 |
+| 64 | 969.0 | 15.1 |
 
-Cold prefill is about **8.4K tok/s at 64K** and **7.9K tok/s at 940K**. A single
+Cold prefill is about **8.5K tok/s at 64K** and **8.0K tok/s at 940K**. A single
 1M-context decode (1,035,544 prompt tokens + 512 generated, cold) measures
-**81.7 tok/s** after a **158.4 s** first token; the whole request takes
-164.7 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
+**80.3 tok/s** after a **158.1 s** first token; the whole request takes
+164.5 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
 in the changelog.
 
 ## What is in the profile
@@ -166,7 +180,7 @@ in the changelog.
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
 | CUDA graph | capture sizes through 96 rows (`[1,2,3,4,6,8,12,16,24,32,48,64,96]`) |
 | memguard | 2 GiB startup / 1 GiB steady, 2 GiB warning line; sampling 30 s |
-| in-container layer | admission floor 1200 MiB; trim forced every 60 s, ceiling 64 |
+| in-container layer | admission floor 1500 MiB; trim forced every 60 s, ceiling 64 |
 | page-cache valve | head user unit, 1400 MiB true-headroom floor |
 | container / port | `ds41-flash-tp3` / 8600 |
 
@@ -181,7 +195,7 @@ and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
-  1200 MiB + the reservation held by requests already in flight**. The
+  1500 MiB + the reservation held by requests already in flight**. The
   reservation is **80 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
   maximum. The reservation is released when the response ends. A wait that

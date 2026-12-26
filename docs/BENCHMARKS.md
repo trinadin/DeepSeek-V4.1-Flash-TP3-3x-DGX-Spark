@@ -1,11 +1,11 @@
 # Benchmarks
 
-**Current v2.13.0 numbers are in the README's Performance table.** The
+**Current v2.14.0 numbers are in the README's Performance table.** The
 sections below are the 2.1.0 memory-layer benchmark report kept as history;
-the scoring method and comparisons were not re-run for v2.13.0. The latest
-full card measured c1/c4/c8/c12/c16/c32/c64 = 64.9 / 224.6 / 410.4 / 528.3 /
-644.1 / 766.2 / 903.1 tok/s, 1M decode 81.7 tok/s after 158.4 s, with prefill
-unchanged (v2.4.0 acceptance point: c64 0.953× the gate card, kept in history).
+the scoring method and comparisons were not re-run for v2.14.0. The latest
+full card measured c1/c4/c8/c12/c16/c32/c64 = 64.9 / 224.7 / 411.9 / 527.1 /
+648.3 / 772.6 / 969.0 tok/s, 1M decode 80.3 tok/s after 158.1 s, with prefill
+8.5K@64K (v2.4.0 acceptance point: c64 0.953× the gate card, kept in history).
 
 
 The 2.1.0 numbers below are from the memory-layer validation run on

@@ -1,5 +1,15 @@
 # Validation
 
+## 2.14.0 — admission floor 1200→1500
+
+Only `DS41_ADMIT_FLOOR_MIB` changes. A further live-traffic memory-guard kill of
+the previous stack at floor1200 motivated the raise. Full card **56/0**, including the new
+hard gate that the card MemAvailable floor stays ≥2048MiB (measured2146), with
+c1..64=64.9/224.7/411.9/527.1/648.3/772.6/969.0, prefill8.5K@64K and
+8.0K@940K, 1M80.3 tok/s @158.1s. Six-wave sustained soak (4×250K,turns3)
+completed24/24 with arrivals, zero timeouts, trough2118.8MiB, settled2912.9;
+recovery boot passed; 9×410K after recovery admitted all nine, wait_count0.
+
 ## 2.13.0 — reversion to v2.11 (no full-head)
 
 v2.12.0 (candidate88 r9e + full-head, 4,026,531,840-byte KV) passed its repeat

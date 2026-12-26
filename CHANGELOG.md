@@ -4,6 +4,14 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.14.0 — admission floor 1200→1500)** — only
+  `DS41_ADMIT_FLOOR_MIB` changes. At floor1200 the previous stack took another
+  memory-guard kill after sustained traffic; full card56/0 including hard
+  card MemAvailable floor≥2048 (measured2146); c1..64=64.9/224.7/411.9/
+  527.1/648.3/772.6/969.0; prefill8.5K@64K,8.0K@940K;1M80.3@158.1s.
+  Six-wave soak24/24,trough2118.8MiB,zero timeouts; recovery boot+9×410K
+  all admitted. No other change.
+
 - **2026-12 (v2.13.0 — rollback to v2.11 no-full-head stack)** — the v2.12
   candidate88 + full-head stack passed its repeat card but its smaller idle
   memory margin led to two memory-guard kills under live traffic. Reverted to
