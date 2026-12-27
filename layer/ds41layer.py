@@ -141,7 +141,7 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
             at_head = bool(_admit_waiters) and _admit_waiters[0] is token
             if avail < 0 or (
                 at_head
-                and avail >= ADMIT_FLOOR_MIB + _admitting_inflight_mib
+                and avail >= ADMIT_FLOOR_MIB + _admitting_inflight_mib + reserve_mib
             ):
                 held = time.monotonic() - t0
                 _admitting_inflight_mib += reserve_mib

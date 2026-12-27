@@ -104,8 +104,8 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(ds41layer._request_reserve_mib({"type": "http"}), 1024.0)
 
     def test_second_large_request_waits_for_headroom_reservation(self):
-        values = iter([1200.0, 1200.0, 1200.0, 1500.0, 1500.0])
-        ds41layer._avail_mib = lambda: next(values, 1500.0)
+        values = iter([1500.0, 1500.0, 2000.0, 2000.0, 2000.0])
+        ds41layer._avail_mib = lambda: next(values, 2000.0)
         admitted, held = run(ds41layer._acquire_admit_slot(500.0))
         self.assertTrue(admitted)
         self.assertLess(held, 0.01)
@@ -158,7 +158,7 @@ class AdmissionTests(unittest.TestCase):
             ds41layer.ADMIT_MAX_WAIT_S = old_wait
 
     def _fifo_waiters_and_no_barging(self):
-        ds41layer._avail_mib = lambda: 1090.0
+        ds41layer._avail_mib = lambda: 1100.0
         admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
         self.assertTrue(admitted)
         order = []
@@ -192,6 +192,18 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(len(ds41layer._admit_waiters), 0)
         self.assertEqual(ds41layer._admit_wait_count, 3)
 
+    def test_own_reserve_is_counted_before_admission(self):
+        # floor=1000, reserve=100: 1099 is not enough for the arrival's own 100.
+        ds41layer._avail_mib = lambda: 1099.0
+        admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
+        self.assertFalse(admitted)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
+        ds41layer._avail_mib = lambda: 1100.0
+        admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
+        self.assertTrue(admitted)
+        self.assertEqual(ds41layer._admitting_inflight_mib, 100.0)
+        ds41layer._release_admit_slot(100.0)
+
     def test_cancelled_waiter_is_removed(self):
         old_wait = ds41layer.ADMIT_MAX_WAIT_S
         ds41layer.ADMIT_MAX_WAIT_S = 1.0
@@ -201,7 +213,7 @@ class AdmissionTests(unittest.TestCase):
             ds41layer.ADMIT_MAX_WAIT_S = old_wait
 
     def _cancelled_waiter_is_removed(self):
-        ds41layer._avail_mib = lambda: 1090.0
+        ds41layer._avail_mib = lambda: 1100.0
         admitted, _ = run(ds41layer._acquire_admit_slot(100.0))
         self.assertTrue(admitted)
 

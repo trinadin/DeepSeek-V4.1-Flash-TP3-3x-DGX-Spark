@@ -4,6 +4,16 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.15.0 — the arriving request's own reservation counted; floor 1500→1100)**
+  — the admission comparison now includes the arriving request's own reservation
+  alongside those of the requests already in flight, and the floor moves from
+  1500 to 1100 MiB so the largest threshold stays reachable (1100 + 1024 =
+  2124 MiB; the head settles around 2.1 GiB under load). 1100 MiB remains above
+  the 1 GiB memguard kill line. Full card 56/0 (card memory floor about 1.91 GiB);
+  six-wave 512-token-output soak 24/24, trough about 1.94 GiB, zero timeouts;
+  recovery boot and nine 410K-token chats pass; layer tests 20/20. No engine,
+  KV, reservation multiplier, trim, graph, batch or threshold change.
+
 - **2026-12 (v2.14.0 — admission floor 1200→1500)** — only
   `DS41_ADMIT_FLOOR_MIB` changes. At floor1200 the previous stack took another
   memory-guard kill after sustained traffic; full card56/0 including hard

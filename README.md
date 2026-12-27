@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.14.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.15.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,25 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.15.0 changes
+
+- **The arriving request's own reservation is now counted; admission floor
+  1500 → 1100 MiB.** The admission comparison is now `MemAvailable ≥ floor +
+  the reservations of every request in flight, including the arrival's own`.
+  With the reservation capped at 1024 MiB, the floor is set at 1100 MiB so
+  the largest threshold (1100 + 1024 = 2124 MiB) stays reachable at the
+  ~2.1 GiB the head holds under load, and 1100 MiB remains above the 1 GiB
+  memguard kill line. This answers a request released at about 1.8 GiB with a
+  about 0.94 GiB reservation that took MemAvailable to about 0.9 GiB three seconds later
+  when the arriving request's reservation was not part of the check.
+- **Validation:** full card **56/0**, including the card memory floor gate at
+  the 1100 MiB bar (measured about 1.91 GiB, start about 3.3 GiB); c1..64 = about 65 /
+  225 / 412 / 528 / 650 / 806 / 945; prefill 8.3K tok/s at 64K
+  and 7.9K at 940K; 1M decode about 84 tok/s after about 158 s. The six-wave
+  sustained soak with 512-token outputs (4×250K, turns 3) completed 24/24
+  with trough about 1.94 GiB and zero timeouts; a recovery boot passed and nine
+  410K-token chats were admitted together. Layer tests 20/20.
 
 ## What 2.14.0 changes
 
@@ -79,7 +98,7 @@ vendor default.
 - **Validation.** Full card 55/0. After adoption, nine 410K-token chats at
   3174 MiB were all admitted together, minimum MemAvailable 2244 MiB, no
   OOM. A 12-chat demand admitted eleven together and queued one. 1M decode
-  74.1 tok/s after 157.9 s.
+  74.1 tok/s after about 158 s.
 
 ## What 2.9.0 changes
 
@@ -152,19 +171,19 @@ tokens per stream, temperature 0:
 
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
-| 1 | 64.9 | 64.9 |
-| 4 | 224.7 | 56.2 |
-| 8 | 411.9 | 51.5 |
-| 12 | 527.1 | 43.9 |
-| 16 | 648.3 | 40.5 |
-| 32 | 772.6 | 24.1 |
-| 64 | 969.0 | 15.1 |
+| 1 | 65 | 65 |
+| 4 | 225 | 56 |
+| 8 | 412 | 51 |
+| 12 | 528 | 44 |
+| 16 | 650 | 41 |
+| 32 | 806 | 25 |
+| 64 | 945 | 15 |
 
-Cold prefill is about **8.5K tok/s at 64K** and **8.0K tok/s at 940K**. A single
-1M-context decode (1,035,544 prompt tokens + 512 generated, cold) measures
-**80.3 tok/s** after a **158.1 s** first token; the whole request takes
-164.5 s. These numbers vary with run; the v2.4.0 acceptance point is recorded
-in the changelog.
+Cold prefill is about **8.3K tok/s at 64K** and **7.9K tok/s at 940K**. A single
+1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
+about **84 tok/s** after a first token at about **158 s**; the whole request
+takes about 164 s. These numbers vary with run; the v2.4.0 acceptance point is
+recorded in the changelog.
 
 ## What is in the profile
 
@@ -180,7 +199,7 @@ in the changelog.
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
 | CUDA graph | capture sizes through 96 rows (`[1,2,3,4,6,8,12,16,24,32,48,64,96]`) |
 | memguard | 2 GiB startup / 1 GiB steady, 2 GiB warning line; sampling 30 s |
-| in-container layer | admission floor 1500 MiB; trim forced every 60 s, ceiling 64 |
+| in-container layer | admission floor 1100 MiB; trim forced every 60 s, ceiling 64 |
 | page-cache valve | head user unit, 1400 MiB true-headroom floor |
 | container / port | `ds41-flash-tp3` / 8600 |
 
@@ -195,7 +214,8 @@ and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
-  1500 MiB + the reservation held by requests already in flight**. The
+  1100 MiB + the reservations of every request in flight, including the
+  arriving request's own**. The
   reservation is **80 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
   maximum. The reservation is released when the response ends. A wait that
@@ -297,19 +317,17 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 
 ## Validation
 
-- Full 64-sequence card: **54/1** — only c64 was below its reference
-  (903.1 vs 955.8 tok/s, .945×; accepted as single-card variation); all
-  other quality, protocol, NaN, fingerprint, memory, identity, layer and
-  concurrency gates pass.
+- Full 64-sequence card: **56/0**, including the card memory floor gate at
+  the 1100 MiB bar (measured floor about 1.91 GiB); all quality, protocol,
+  NaN, fingerprint, memory, identity, layer and concurrency gates pass.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: 81.7 tok/s decode after 158.4 s first token.
-  Post-adoption 9×410K admitted all nine together (no queue wait, min
-  2555 MiB); a fresh-salt 14×410K demand admitted all fourteen together
-  (min 2162 MiB) with no memguard kill.
-- The memory layer unit tests: 19 pass (FIFO, timeout 503, reservation
+- A single 1M-context request: about 84 tok/s decode after a first token at
+  about 158 s. After the recovery boot, nine 410K-token chats were admitted
+  together (wait_count 0, timeouts 0) with no memguard kill.
+- The memory layer unit tests: 20 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).
 
 The full gate lists and methods are in [`docs/VALIDATION.md`](docs/VALIDATION.md)

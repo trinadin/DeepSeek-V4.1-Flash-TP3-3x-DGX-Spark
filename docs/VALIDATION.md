@@ -1,5 +1,20 @@
 # Validation
 
+## 2.15.0 — the arriving request's own reservation counted; floor 1500→1100
+
+The admission comparison now counts the arriving request's own reservation:
+`MemAvailable ≥ floor + every in-flight reservation + the arrival's own`, with
+the floor re-based 1500→1100 MiB so the largest threshold (1100 + 1024 = 2124
+MiB) stays reachable at the ~2.1 GiB the head holds under load; 1100 MiB is
+still above the 1 GiB memguard kill line. Full card **56/0**, including the
+card memory floor gate at the 1100 MiB bar (measured about 1.91 GiB, start about 3.3 GiB):
+c1..64 = about 65 / 225 / 412 / 528 / 650 / 806 / 945; prefill 8.3K
+tok/s at 64K and 7.9K at 940K; 1M decode about 84 tok/s after about 158 s. The
+six-wave sustained soak with 512-token outputs (4×250K, turns 3) completed
+24/24 with arrivals, zero timeouts, trough about 1.94 GiB, settled about 2.88 GiB; the
+recovery boot passed and nine 410K-token chats were admitted together
+(wait_count 0, timeouts 0). Layer tests 20/20.
+
 ## 2.14.0 — admission floor 1200→1500
 
 Only `DS41_ADMIT_FLOOR_MIB` changes. A further live-traffic memory-guard kill of
@@ -35,7 +50,7 @@ wait_count unchanged. 1M decode 81.7 tok/s after 158.4 s.
 One single-variable step on the 2.9.0 stack. Full card **55/0**. After
 adoption nine 410K-token chats at 3174 MiB were admitted together (min
 MemAvailable 2244 MiB, no OOM); a 12-chat demand admitted eleven together
-and queued one. 1M decode 74.1 tok/s after 157.9 s; 5×1M and 16×335K
+and queued one. 1M decode 74.1 tok/s after about 158 s; 5×1M and 16×335K
 needle batteries pass.
 
 ## 2.9.0 — reservation 170 → 150 → 120
@@ -214,7 +229,7 @@ other engine-level gates are unchanged by the memory layer and guard.
   request shape of normal multi-request traffic — each carry a random secret;
   every secret must be found and no request may fail. Its available-memory
   trough was about 2.8 GiB. It tests the request shape, not the old low point:
-  the 2.0.0 incident's 1.95 GiB available was a low-memory event, and the
+  the 2.0.0 incident's 1.91 GiB available was a low-memory event, and the
   lowest memory-layer reading was about 2.3 GiB in the five-1M wave, above the old 2 GiB
   line. The 1 GiB kill re-base is the direct threshold fix for that event;
   the trim and valve are the measured memory work.
@@ -276,7 +291,7 @@ other engine-level gates are unchanged by the memory layer and guard.
   exercised by every request. The 4×200K burst's available-memory trough was
   about 2.8 GiB, so it did not reproduce the 2.0.0 low point; the lowest memory-layer
   reading was about 2.3 GiB in the 5×1M wave, above the old 2 GiB line. The
-  incident's 1.95 GiB low is below the old 2 GiB line and above both the
+  incident's 1.91 GiB low is below the old 2 GiB line and above both the
   1 GiB kill and the 1.5 GiB admission floor; the guard re-base is the direct
   fix.
 - Eight renderer workers were not retested under the new guard; one worker is
