@@ -12,21 +12,41 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.15.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.16.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
 
-It is a configuration layer on the pinned [spark-ds41f](https://github.com/christopherowen/spark-ds41f)
-project, not a fork. The reference owns the vLLM 0.35 build, its 24 thin
-patches, the TileLang kernels and the serving stack; this folder supplies the
-site configuration, a small in-container memory layer, the page-cache valve
-and the validation record.
+It is a configuration layer on a pinned spark-ds41f source revision: the
+1221 release plus three engine backports. The project owns the vLLM 0.35
+build, its 24 thin patches, the TileLang kernels and the serving stack; this
+folder supplies the site configuration, a small in-container memory layer,
+the page-cache valve and the validation record.
 
 The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.16.0 changes
+
+- **Three engine backports from the project's main line, on the same 1221
+  base.** The source pin is commit `b09bd781023a763ff44760fcca55f6cd9e1574f8`
+  (`v113-backports` branch of the [spark-ds41f fork](https://github.com/trinadin/spark-ds41f)):
+  the 1221 release plus (a) an explicit prefill/decode flag for the disk
+  Engram row cache, so multi-stream decode steps above 64 rows are cached as
+  decode, with the per-step dedup set grown 64→512; (b) the L2 weight-prefetch
+  row limit raised from 64 to 256 inside captured FULL decode graphs; and
+  (c) the runaway tool-argument guard now trips at 256 repeats (255 pass) of a
+  16-token n-gram in the 8,192-token window (it stopped valid long
+  SQL/JSON/HTML tool arguments at about 64 rows). No config, memory-layer or
+  KV setting changes.
+- **Validation:** full card **56/0**; c1..64 = 65 / 224 / 411 / 530 / 651 / 808 /
+  1001; prefill about 8.5K tok/s at 64K and 8.0K at 940K; 1M decode 82 tok/s
+  after about 158 s. Six-wave 512-token soak 24/24, trough about 1.93 GiB;
+  recovery boot and nine 410K-token chats pass. The 64-stream run variation
+  (a second boot of the same image read 929) is larger than the measured
+  change, so no speed improvement is claimed.
 
 ## What 2.15.0 changes
 
@@ -172,16 +192,16 @@ tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 65 | 65 |
-| 4 | 225 | 56 |
-| 8 | 412 | 51 |
-| 12 | 528 | 44 |
-| 16 | 650 | 41 |
-| 32 | 806 | 25 |
-| 64 | 945 | 15 |
+| 4 | 224 | 56 |
+| 8 | 411 | 51 |
+| 12 | 530 | 44 |
+| 16 | 651 | 41 |
+| 32 | 808 | 25 |
+| 64 | 1001 | 16 |
 
-Cold prefill is about **8.3K tok/s at 64K** and **7.9K tok/s at 940K**. A single
+Cold prefill is about **8.5K tok/s at 64K** and **8.0K tok/s at 940K**. A single
 1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
-about **84 tok/s** after a first token at about **158 s**; the whole request
+about **82 tok/s** after a first token at about **158 s**; the whole request
 takes about 164 s. These numbers vary with run; the v2.4.0 acceptance point is
 recorded in the changelog.
 
@@ -189,7 +209,7 @@ recorded in the changelog.
 
 | item | value |
 |---|---|
-| reference | `spark-ds41f:1221`, commit `4167330a5ed427130c5c40873842bafc83b9b189` |
+| reference | `spark-ds41f:exp-v113-r1`, commit `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
 | upstream | canonical vLLM 0.35 (`f07ca06331e1`) + 24 seam patches; TileLang kernels |
 | model | MoonMath 1214 uncensored, native checkpoint (no re-quantization) |
 | context / sequences | 1,048,576 / 64 |
@@ -244,7 +264,7 @@ when true headroom is low (1400 MiB floor) and never touches engine memory.
   free disk per node.
 - The full MoonMath 1214 checkpoint at
   `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on every node.
-- The reference project at commit `4167330a5ed427130c5c40873842bafc83b9b189`.
+- The reference project at commit `b09bd781023a763ff44760fcca55f6cd9e1574f8`.
   The image is built locally from that checkout; no registry image is used.
 - The head needs to be able to run `/usr/local/sbin/vm-drop-caches` without a
   prompt for the page-cache valve.
@@ -255,9 +275,9 @@ Run from the reference checkout. Replace `YOURUSER` and the three host entries
 in `config/nodes.json` with the site's SSH user and hostnames.
 
 ```sh
-git clone https://github.com/christopherowen/spark-ds41f.git
+git clone https://github.com/trinadin/spark-ds41f.git
 cd spark-ds41f
-git checkout 4167330a5ed427130c5c40873842bafc83b9b189
+git checkout b09bd781023a763ff44760fcca55f6cd9e1574f8
 
 cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
 cp /path/to/ds41-flash-tp3-3x-spark/config/site.json config/site.json
@@ -318,13 +338,13 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 ## Validation
 
 - Full 64-sequence card: **56/0**, including the card memory floor gate at
-  the 1100 MiB bar (measured floor about 1.91 GiB); all quality, protocol,
+  the 1100 MiB bar (measured floor about 1.96 GiB); all quality, protocol,
   NaN, fingerprint, memory, identity, layer and concurrency gates pass.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: about 84 tok/s decode after a first token at
+- A single 1M-context request: about 82 tok/s decode after a first token at
   about 158 s. After the recovery boot, nine 410K-token chats were admitted
   together (wait_count 0, timeouts 0) with no memguard kill.
 - The memory layer unit tests: 20 pass (FIFO, timeout 503, reservation

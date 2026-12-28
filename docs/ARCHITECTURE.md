@@ -3,12 +3,14 @@
 ## The two pieces
 
 1. **The reference engine and image build** —
-   [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-   at commit `4167330a5ed427130c5c40873842bafc83b9b189`. It supplies the
+   [`trinadin/spark-ds41f`](https://github.com/trinadin/spark-ds41f)
+   at commit `b09bd781023a763ff44760fcca55f6cd9e1574f8`. It supplies the
    `bin/spark` CLI, the `config/cluster.json` shape definitions, the pinned
    vLLM 0.35 source, the TileLang kernels, the DSpark implementation, the
    Docker image build, the per-node memory guards and the tested launch
-   lifecycle.
+   lifecycle. This pin is a three-backport revision of the 1221 release
+   (`christopherowen/spark-ds41f` at `4167330a`); the backports are described
+   in the README and CHANGELOG.
 2. **This recipe layer** — `config/serving-reference-1m-4k.local.json`,
    `config/nodes.json`, `config/site.json`, `layer/`, the valve in `tools/`
    and the validation record. It extends the reference's `tp3-triangle`
@@ -20,9 +22,9 @@
 
 | piece | pin |
 |---|---|
-| reference project | `christopherowen/spark-ds41f` at `4167330a5ed427130c5c40873842bafc83b9b189` |
+| reference project | `trinadin/spark-ds41f` at `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 24 thin seam patches |
-| reference release | `spark-ds41f:1221` |
+| reference release | `spark-ds41f:exp-v113-r1` |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | base model | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`, revision `436dfd65` |
 

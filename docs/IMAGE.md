@@ -4,18 +4,20 @@
 
 | item | value |
 |---|---|
-| project | [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) |
-| commit | `4167330a5ed427130c5c40873842bafc83b9b189` |
-| release | `spark-ds41f:1221` |
+| project | [`trinadin/spark-ds41f`](https://github.com/trinadin/spark-ds41f) |
+| commit | `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
+| release | `spark-ds41f:exp-v113-r1` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1` |
 | patches | 24 thin seam patches carried by the reference |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | license | Apache-2.0 (reference and vLLM) |
 
 The layer does not rebuild vLLM itself. It inherits the reference's image
-build, labels and runtime; the only image-affecting change is the layer's
-`config/serving-reference-1m-4k.local.json`, which selects the model, shape,
-kernel and serve arguments but does not add source patches.
+build, labels and runtime. This pin is the 1221 source at
+`b09bd781023a763ff44760fcca55f6cd9e1574f8` (the `v113-backports` branch of
+`trinadin/spark-ds41f`): three engine backports on top of `christopherowen`
+1221 (see ARCHITECTURE). The layer's `config/serving-reference-1m-4k.local.json`
+still selects the model, shape, kernel and serve arguments.
 
 ## Build
 
@@ -30,7 +32,7 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster syn
 `build prepare` resolves the reference's pinned source and build context;
 `build image --apply` runs the native build on the head; `cluster sync
 --apply` distributes the resulting image and checkout to the two workers. The
-image is named `spark-ds41f:1221`. It is **not** published to a registry;
+image is named `spark-ds41f:exp-v113-r1`. It is **not** published to a registry;
 there is no pullable digest for 2.1.0. A node's `docker image inspect` ID
 therefore depends on the node's Docker store: the image IDs can differ between
 nodes even when the content is identical.
@@ -43,7 +45,7 @@ imported or locally built image is not, by itself, a content difference.
 ## Why no registry pin
 
 The previous 1.x release pinned a public b12x image tag and digest because the
-b12x project published one. The reference project builds `spark-ds41f:1221`
+b12x project published one. The reference project builds `spark-ds41f:exp-v113-r1`
 locally from its pinned source; there is no registry image to pin. The
 reference's build and content checks replace the registry digest as the
 identity check. If a site chooses to publish or mirror the built image, re-check

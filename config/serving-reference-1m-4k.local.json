@@ -62,10 +62,18 @@
           "/usr/local/lib/python3.14/dist-packages/ds41layer.pth",
           "ro"
         ]
-      ]
+      ],
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "1c50349da0caf1e115f9878e68759952178d5788bcacacb066601b40465ba56d",
+        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
     },
     "deployment": {
-      "ready_url": "http://127.0.0.1:8600/v1/models"
+      "ready_url": "http://127.0.0.1:8600/v1/models",
+      "repository": "https://github.com/trinadin/spark-ds41f.git"
     },
     "serve_args": [
       "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe",
@@ -166,5 +174,5 @@
     "--long-prefill-token-threshold": "3072",
     "--compilation-config": "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"custom_ops\": [\"all\"], \"cudagraph_capture_sizes\": [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]}"
   },
-  "notes": "v2.15.0: admission floor 1100 MiB (the arriving request's own reservation is now included in the admission comparison), reservation multiplier 80 MiB per MiB of request body (cap 1024), FIFO queue, timeout 503/Retry-After 5, GET /v1/admission, waiter-triggered malloc_trim (5 s throttle). Graph ceiling 96, batch 4096, long-prefill threshold 3072, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
+  "notes": "v2.16.0: three engine backports on the 1221 base (engram is_prefill + dedup512; l2_prefetch decode limit 256; runaway tool guard 256 repeats); no config value changes. admission floor 1100 MiB (the arriving request's own reservation is now included in the admission comparison), reservation multiplier 80 MiB per MiB of request body (cap 1024), FIFO queue, timeout 503/Retry-After 5, GET /v1/admission, waiter-triggered malloc_trim (5 s throttle). Graph ceiling 96, batch 4096, long-prefill threshold 3072, trim 60 s / ceiling 64, page-cache valve 1400 MiB. MoonMath 1214 checkpoint; stock 4 KiB kernel; no host surgery."
 }

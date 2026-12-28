@@ -1,5 +1,18 @@
 # Validation
 
+## 2.16.0 — three upstream engine backports on the same 1221 base
+
+No configuration value changes. The source pin advances to
+`b09bd781023a763ff44760fcca55f6cd9e1574f8`: the 1221 release plus an explicit
+prefill/decode flag for the disk Engram row cache (and a 512-slot per-step
+dedup set), the L2 prefetch bound raised to 256 rows in captured FULL decode
+graphs, and the runaway tool-argument n-gram limit 64→256. Full card **56/0**:
+c1..64 = 65/224/411/530/651/808/1001 tok/s; prefill 8.5K@64K and 8.0K@940K;
+1M decode 82 tok/s after about 158 s; six-wave 512-token soak 24/24, trough
+about 1.93 GiB; recovery boot and nine 410K-token chats pass. The 64-stream
+run variation (a second boot of the same image read 929) is larger than the
+measured change, so no speed gain is claimed.
+
 ## 2.15.0 — the arriving request's own reservation counted; floor 1500→1100
 
 The admission comparison now counts the arriving request's own reservation:
@@ -169,8 +182,8 @@ rounded; the full price method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 - Three DGX Spark GB10 nodes, tensor parallel 3, 200G RoCE triangle.
 - Kernel `7.0.0-1027-nvidia`, page size 4096, on all three nodes; driver
   `580.196.07`; no memory saver and no MOK (standard Spark).
-- Reference `spark-ds41f:1221`, built from `christopherowen/spark-ds41f` at
-  `4167330a5ed427130c5c40873842bafc83b9b189`; identical image content on all
+- Reference `spark-ds41f:exp-v113-r1`, built from `trinadin/spark-ds41f` at
+  `b09bd781023a763ff44760fcca55f6cd9e1574f8`; identical image content on all
   three nodes. Two image IDs appeared across the three nodes; image IDs can
   differ between Docker stores although the content matches.
 - Full MoonMath 1214 checkpoint on all three nodes.

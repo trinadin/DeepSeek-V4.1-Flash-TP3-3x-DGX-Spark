@@ -4,6 +4,20 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.16.0 — three engine backports on the same 1221 base)** — source pin
+  advances to `b09bd781023a763ff44760fcca55f6cd9e1574f8` (the `v113-backports`
+  branch of the spark-ds41f fork), the 1221 release plus three upstream
+  backports: an explicit prefill/decode flag for the disk Engram row cache
+  (with the per-step dedup set 64→512), the L2 prefetch bound raised 64→256
+  rows inside captured FULL decode graphs, and the runaway tool-argument
+  guard's repeated-n-gram limit 64→256. No config, layer, KV, reservation or
+  trim setting changes. Full card 56/0; c1..64 = 65/224/411/530/651/808/1001;
+  prefill 8.5K@64K and 8.0K@940K; 1M decode 82 tok/s after about 158 s;
+  six-wave 512-token soak 24/24, trough about 1.93 GiB; recovery boot and
+  nine 410K-token chats pass. The 64-stream run variation (a second boot of
+  the same image read 929) is larger than the measured change; no speed gain
+  is claimed.
+
 - **2026-12 (v2.15.0 — the arriving request's own reservation counted; floor 1500→1100)**
   — the admission comparison now includes the arriving request's own reservation
   alongside those of the requests already in flight, and the floor moves from
