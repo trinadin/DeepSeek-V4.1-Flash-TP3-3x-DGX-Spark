@@ -23,7 +23,7 @@
 | piece | pin |
 |---|---|
 | reference project | `trinadin/spark-ds41f` at `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
-| upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 24 thin seam patches |
+| upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 44 thin seam patches |
 | reference release | `spark-ds41f:exp-v113-r1` |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | base model | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`, revision `436dfd65` |

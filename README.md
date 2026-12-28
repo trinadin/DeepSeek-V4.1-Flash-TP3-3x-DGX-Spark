@@ -12,14 +12,14 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.16.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.16.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
 
 It is a configuration layer on a pinned spark-ds41f source revision: the
 1221 release plus three engine backports. The project owns the vLLM 0.35
-build, its 24 thin patches, the TileLang kernels and the serving stack; this
+build, its 44 thin patches, the TileLang kernels and the serving stack; this
 folder supplies the site configuration, a small in-container memory layer,
 the page-cache valve and the validation record.
 
@@ -27,6 +27,22 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.16.1 changes
+
+- **Publication audit corrections; no engine or config value change from
+  2.16.0.** The shipped config now names the image the docs pin
+  (`spark-ds41f:exp-v113-r1`) and its root upstream lock explicitly; without
+  that the recipe inherited the old 1221 tag while expecting the new tree
+  labels. Documentation: the reference carries **44** thin vLLM seam patches
+  (not 24); the 64-stream comparison is an **earlier** boot of the same image
+  (an earlier run of the same image read 929), not a "second" one; the current-release
+  sentence no longer says 2.1.0. The built image's
+  `org.opencontainers.image.source` label still names the canonical upstream
+  project; its source content is the fork branch above.
+- **Validation is unchanged from 2.16.0** (same source tree, image and
+  config after the recipe fields above): full card 56/0, soak 24/24, recovery
+  and nine 410K-token chats pass.
 
 ## What 2.16.0 changes
 
@@ -45,7 +61,7 @@ vendor default.
   1001; prefill about 8.5K tok/s at 64K and 8.0K at 940K; 1M decode 82 tok/s
   after about 158 s. Six-wave 512-token soak 24/24, trough about 1.93 GiB;
   recovery boot and nine 410K-token chats pass. The 64-stream run variation
-  (a second boot of the same image read 929) is larger than the measured
+  (an earlier boot of the same image read 929) is larger than the measured
   change, so no speed improvement is claimed.
 
 ## What 2.15.0 changes
@@ -210,7 +226,7 @@ recorded in the changelog.
 | item | value |
 |---|---|
 | reference | `spark-ds41f:exp-v113-r1`, commit `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
-| upstream | canonical vLLM 0.35 (`f07ca06331e1`) + 24 seam patches; TileLang kernels |
+| upstream | canonical vLLM 0.35 (`f07ca06331e1`) + 44 seam patches; TileLang kernels |
 | model | MoonMath 1214 uncensored, native checkpoint (no re-quantization) |
 | context / sequences | 1,048,576 / 64 |
 | KV | 5,268,045,824 bytes; 5,485,052 tokens at 1M (5.23×) |

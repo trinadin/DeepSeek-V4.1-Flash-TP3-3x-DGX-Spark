@@ -4,6 +4,15 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.16.1 — publication audit corrections)** — no engine/config value
+  change. The config explicitly names `spark-ds41f:exp-v113-r1` and
+  `upstreams.lock.json` (v2.16.0's config left both to inherited defaults: it
+  would have selected the old 1221 tag while expecting the new tree labels).
+  Corrects the seam-patch count to 44, the 929 c64 comparison to an earlier
+  (not "second") boot of the same image, and a stale 2.1.0 sentence. The OCI
+  source label still names the canonical upstream project; the source content
+  is the fork branch.
+
 - **2026-12 (v2.16.0 — three engine backports on the same 1221 base)** — source pin
   advances to `b09bd781023a763ff44760fcca55f6cd9e1574f8` (the `v113-backports`
   branch of the spark-ds41f fork), the 1221 release plus three upstream

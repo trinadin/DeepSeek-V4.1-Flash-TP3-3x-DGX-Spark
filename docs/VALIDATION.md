@@ -1,5 +1,9 @@
 # Validation
 
+## 2.16.1 — publication audit corrections
+
+No engine or config-value change: the shipped config now explicitly names the pinned image and upstream lock, the seam-patch count reads 44, and the 929 comparison is called an earlier (not "second") boot. Validation is unchanged from 2.16.0.
+
 ## 2.16.0 — three upstream engine backports on the same 1221 base
 
 No configuration value changes. The source pin advances to
@@ -10,7 +14,7 @@ graphs, and the runaway tool-argument n-gram limit 64→256. Full card **56/0**:
 c1..64 = 65/224/411/530/651/808/1001 tok/s; prefill 8.5K@64K and 8.0K@940K;
 1M decode 82 tok/s after about 158 s; six-wave 512-token soak 24/24, trough
 about 1.93 GiB; recovery boot and nine 410K-token chats pass. The 64-stream
-run variation (a second boot of the same image read 929) is larger than the
+run variation (an earlier boot of the same image read 929) is larger than the
 measured change, so no speed gain is claimed.
 
 ## 2.15.0 — the arriving request's own reservation counted; floor 1500→1100

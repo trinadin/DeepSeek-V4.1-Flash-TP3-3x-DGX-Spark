@@ -4,11 +4,11 @@
 
 | item | value |
 |---|---|
-| project | [`trinadin/spark-ds41f`](https://github.com/trinadin/spark-ds41f) |
+| project | [`trinadin/spark-ds41f`](https://github.com/trinadin/spark-ds41f) (the build's `org.opencontainers.image.source` label still names the canonical `christopherowen/spark-ds41f`) |
 | commit | `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
 | release | `spark-ds41f:exp-v113-r1` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1` |
-| patches | 24 thin seam patches carried by the reference |
+| patches | 44 thin seam patches carried by the reference |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | license | Apache-2.0 (reference and vLLM) |
 
@@ -33,7 +33,7 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster syn
 `build image --apply` runs the native build on the head; `cluster sync
 --apply` distributes the resulting image and checkout to the two workers. The
 image is named `spark-ds41f:exp-v113-r1`. It is **not** published to a registry;
-there is no pullable digest for 2.1.0. A node's `docker image inspect` ID
+there is no pullable digest for 2.16.1. A node's `docker image inspect` ID
 therefore depends on the node's Docker store: the image IDs can differ between
 nodes even when the content is identical.
 
