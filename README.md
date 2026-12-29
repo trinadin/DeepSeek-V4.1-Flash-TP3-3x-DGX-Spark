@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.17.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.17.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,15 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.17.1 changes
+
+- **Publication-audit text corrections; no engine, image or config-value change
+  from 2.17.0.** The Validation section now uses the v116 readings (about
+  80 tok/s / 156 s, memory floor about 1.93 GiB); the 2.16.0 changelog entry
+  says "earlier" not "second" boot; the config notes put the three initial
+  backports at 2.16.0; and the historical v2.4.0 c64 note is no longer attached
+  to the current benchmark sentence.
 
 ## What 2.17.0 changes
 
@@ -373,14 +382,14 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 ## Validation
 
 - Full 64-sequence card: **56/0**, including the card memory floor gate at
-  the 1100 MiB bar (measured floor about 1.96 GiB); all quality, protocol,
+  the 1100 MiB bar (measured floor about 1.93 GiB); all quality, protocol,
   NaN, fingerprint, memory, identity, layer and concurrency gates pass.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: about 82 tok/s decode after a first token at
-  about 158 s. After the recovery boot, nine 410K-token chats were admitted
+- A single 1M-context request: about 80 tok/s decode after a first token at
+  about 156 s. After the recovery boot, nine 410K-token chats were admitted
   together (wait_count 0, timeouts 0) with no memguard kill.
 - The memory layer unit tests: 20 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).

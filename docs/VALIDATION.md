@@ -1,5 +1,9 @@
 # Validation
 
+## 2.17.1 — publication-audit text corrections
+
+No engine, image or config-value change from 2.17.0. Corrects the README Validation section to the v116 readings (80 tok/s, 156 s, card memory floor 1.93 GiB), the 2.16.0 changelog's "earlier boot" wording and the config-note lineage; the v2.17.0 validation record below is unchanged.
+
 ## 2.17.0 — correctness backports #1526 mHC barrier and #1530 exact-cycle guard
 
 No configuration change. The source pin is `c39c477786ca4b5622149470710f5c1126ecaf29`
@@ -9,7 +13,7 @@ runaway guard replacing the n-gram count rule. Full card **56/0** (c64 9 reps,
 mean 976.38, median 1020.62): c1..64 = 65/225/412/523/648/835/976 tok/s;
 prefill 8.4K@64K and 7.9K@940K; 1M decode 79.7 tok/s after 156.2 s; six-wave
 512-token soak 24/24, trough 1.84 GiB; recovery boot 153 s; nine 410K-token
-chats 9/9, wait_count0. No speed claim.
+chats 9/9, wait_count 0. No speed claim.
 
 ## 2.16.1 — publication audit corrections
 
