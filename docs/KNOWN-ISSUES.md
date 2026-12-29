@@ -1,6 +1,6 @@
 # Known issues and limits
 
-- **No registry image.** `spark-ds41f:exp-v113-r1` is built locally from the pinned
+- **No registry image.** `spark-ds41f:exp-v116-r1` is built locally from the pinned
   reference; there is no pullable digest. The build is native and can take
   time. Image IDs differ by Docker store even when content matches; use the
   reference content check.

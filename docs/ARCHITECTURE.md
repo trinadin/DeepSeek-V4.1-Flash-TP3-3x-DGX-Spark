@@ -4,11 +4,11 @@
 
 1. **The reference engine and image build** —
    [`trinadin/spark-ds41f`](https://github.com/trinadin/spark-ds41f)
-   at commit `b09bd781023a763ff44760fcca55f6cd9e1574f8`. It supplies the
+   at commit `c39c477786ca4b5622149470710f5c1126ecaf29`. It supplies the
    `bin/spark` CLI, the `config/cluster.json` shape definitions, the pinned
    vLLM 0.35 source, the TileLang kernels, the DSpark implementation, the
    Docker image build, the per-node memory guards and the tested launch
-   lifecycle. This pin is a three-backport revision of the 1221 release
+   lifecycle. This pin is a five-backport revision of the 1221 release
    (`christopherowen/spark-ds41f` at `4167330a`); the backports are described
    in the README and CHANGELOG.
 2. **This recipe layer** — `config/serving-reference-1m-4k.local.json`,
@@ -22,9 +22,9 @@
 
 | piece | pin |
 |---|---|
-| reference project | `trinadin/spark-ds41f` at `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
+| reference project | `trinadin/spark-ds41f` at `c39c477786ca4b5622149470710f5c1126ecaf29` |
 | upstream vLLM | canonical `vllm-project/vllm` 0.35, `f07ca06331e1`, with 44 thin seam patches |
-| reference release | `spark-ds41f:exp-v113-r1` |
+| reference release | `spark-ds41f:exp-v116-r1` |
 | kernel | `7.0.0-1027-nvidia`, 4096-byte pages |
 | base model | `MoonMath-ai/DeepSeek-V4.1-Flash-1214-uncensored`, revision `436dfd65` |
 

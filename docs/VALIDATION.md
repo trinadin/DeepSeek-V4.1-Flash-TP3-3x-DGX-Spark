@@ -1,5 +1,16 @@
 # Validation
 
+## 2.17.0 — correctness backports #1526 mHC barrier and #1530 exact-cycle guard
+
+No configuration change. The source pin is `c39c477786ca4b5622149470710f5c1126ecaf29`
+(`v116-correctness` branch), adding two backports to 2.16.1: a sense-reversing
+mHC grid barrier replacing the wrap-prone monotonic counter, and an exact-cycle
+runaway guard replacing the n-gram count rule. Full card **56/0** (c64 9 reps,
+mean 976.38, median 1020.62): c1..64 = 65/225/412/523/648/835/976 tok/s;
+prefill 8.4K@64K and 7.9K@940K; 1M decode 79.7 tok/s after 156.2 s; six-wave
+512-token soak 24/24, trough 1.84 GiB; recovery boot 153 s; nine 410K-token
+chats 9/9, wait_count0. No speed claim.
+
 ## 2.16.1 — publication audit corrections
 
 No engine or config-value change: the shipped config now explicitly names the pinned image and upstream lock, the seam-patch count reads 44, and the 929 comparison is called an earlier (not "second") boot. Validation is unchanged from 2.16.0.
@@ -186,8 +197,8 @@ rounded; the full price method is in [`BENCHMARKS.md`](BENCHMARKS.md).
 - Three DGX Spark GB10 nodes, tensor parallel 3, 200G RoCE triangle.
 - Kernel `7.0.0-1027-nvidia`, page size 4096, on all three nodes; driver
   `580.196.07`; no memory saver and no MOK (standard Spark).
-- Reference `spark-ds41f:exp-v113-r1`, built from `trinadin/spark-ds41f` at
-  `b09bd781023a763ff44760fcca55f6cd9e1574f8`; identical image content on all
+- Reference `spark-ds41f:exp-v116-r1`, built from `trinadin/spark-ds41f` at
+  `c39c477786ca4b5622149470710f5c1126ecaf29`; identical image content on all
   three nodes. Two image IDs appeared across the three nodes; image IDs can
   differ between Docker stores although the content matches.
 - Full MoonMath 1214 checkpoint on all three nodes.

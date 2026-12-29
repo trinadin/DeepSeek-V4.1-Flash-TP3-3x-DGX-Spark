@@ -4,6 +4,17 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.17.0 — correctness backports #1526 and #1530 on the same
+  1221 base)** — source pin `c39c477786ca4b5622149470710f5c1126ecaf29`
+  (`v116-correctness` branch). The mHC grid barrier uses a sense-reversing
+  barrier instead of the wrap-prone monotonic 32-bit counter, and the runaway
+  guard stops only exact repeating blocks (8,192 tool / 16,384 text, 3 cycles),
+  so long differing SQL/JSON/HTML arguments pass. #1529 exact drafter top-2 is
+  not included. No config, memory-layer or KV change. Full card 56/0;
+  c1..64=65/225/412/523/648/835/976 (c64 9 reps); prefill 8.4K@64K and
+  7.9K@940K; 1M decode 80 tok/s after156s; six-wave 512 soak24/24 trough
+  about1.84 GiB; recovery and nine410K pass. No speed claim.
+
 - **2026-12 (v2.16.1 — publication audit corrections)** — no engine/config value
   change. The config explicitly names `spark-ds41f:exp-v113-r1` and
   `upstreams.lock.json` (v2.16.0's config left both to inherited defaults: it

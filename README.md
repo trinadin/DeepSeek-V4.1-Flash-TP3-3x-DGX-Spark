@@ -12,13 +12,13 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.16.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.17.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
 
 It is a configuration layer on a pinned spark-ds41f source revision: the
-1221 release plus three engine backports. The project owns the vLLM 0.35
+1221 release plus five engine backports. The project owns the vLLM 0.35
 build, its 44 thin patches, the TileLang kernels and the serving stack; this
 folder supplies the site configuration, a small in-container memory layer,
 the page-cache valve and the validation record.
@@ -27,6 +27,26 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.17.0 changes
+
+- **Two correctness backports on the same 1221 base: #1526 and #1530.** The
+  source pin is commit `c39c477786ca4b5622149470710f5c1126ecaf29` (`v116-correctness`
+  branch of the spark-ds41f fork). On top of 2.16.1 it adds:
+  - the mHC grid barrier now uses a sense-reversing barrier instead of a
+    monotonic 32-bit counter, which could wrap after about 1.34 million decode
+    steps (field stalls at 31–36 h); and
+  - the runaway guard now stops only a block repeated exactly (8,192 tokens in
+    tool calls, 16,384 in text, at least 3 cycles). Similar valid long
+    SQL/JSON/HTML rows no longer trip it — 150- and 400-row calls complete;
+    exact loops stop later than the old n-gram-count rule.
+  The exact drafter top-2 candidate (#1529) was tried separately and is not
+  included. No config, memory-layer, KV or reservation change.
+- **Validation:** full card **56/0**; c1..64 = 65 / 225 / 412 / 523 / 648 / 835 /
+  976 (c64 measured with 9 reps); prefill about 8.4K tok/s at 64K and 7.9K at
+  940K; 1M decode 80 tok/s after about 156 s. Six-wave 512-token soak 24/24,
+  trough about 1.84 GiB; recovery boot and nine 410K-token chats pass. No
+  speed claim is made for these correctness fixes.
 
 ## What 2.16.1 changes
 
@@ -208,24 +228,23 @@ tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 65 | 65 |
-| 4 | 224 | 56 |
-| 8 | 411 | 51 |
-| 12 | 530 | 44 |
-| 16 | 651 | 41 |
-| 32 | 808 | 25 |
-| 64 | 1001 | 16 |
+| 4 | 225 | 56 |
+| 8 | 412 | 52 |
+| 12 | 523 | 44 |
+| 16 | 648 | 41 |
+| 32 | 835 | 26 |
+| 64 | 976 | 15 |
 
-Cold prefill is about **8.5K tok/s at 64K** and **8.0K tok/s at 940K**. A single
+Cold prefill is about **8.4K tok/s at 64K** and **7.9K tok/s at 940K**. A single
 1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
-about **82 tok/s** after a first token at about **158 s**; the whole request
-takes about 164 s. These numbers vary with run; the v2.4.0 acceptance point is
-recorded in the changelog.
+about **80 tok/s** after a first token at about **156 s**. These numbers vary
+with run; the v2.4.0 acceptance point is recorded in the changelog.
 
 ## What is in the profile
 
 | item | value |
 |---|---|
-| reference | `spark-ds41f:exp-v113-r1`, commit `b09bd781023a763ff44760fcca55f6cd9e1574f8` |
+| reference | `spark-ds41f:exp-v116-r1`, commit `c39c477786ca4b5622149470710f5c1126ecaf29` |
 | upstream | canonical vLLM 0.35 (`f07ca06331e1`) + 44 seam patches; TileLang kernels |
 | model | MoonMath 1214 uncensored, native checkpoint (no re-quantization) |
 | context / sequences | 1,048,576 / 64 |
@@ -280,7 +299,7 @@ when true headroom is low (1400 MiB floor) and never touches engine memory.
   free disk per node.
 - The full MoonMath 1214 checkpoint at
   `{home}/models/deepseek-v4.1-flash-1214-uncensored-moonmath` on every node.
-- The reference project at commit `b09bd781023a763ff44760fcca55f6cd9e1574f8`.
+- The reference project at commit `c39c477786ca4b5622149470710f5c1126ecaf29`.
   The image is built locally from that checkout; no registry image is used.
 - The head needs to be able to run `/usr/local/sbin/vm-drop-caches` without a
   prompt for the page-cache valve.
@@ -293,7 +312,7 @@ in `config/nodes.json` with the site's SSH user and hostnames.
 ```sh
 git clone https://github.com/trinadin/spark-ds41f.git
 cd spark-ds41f
-git checkout b09bd781023a763ff44760fcca55f6cd9e1574f8
+git checkout c39c477786ca4b5622149470710f5c1126ecaf29
 
 cp /path/to/ds41-flash-tp3-3x-spark/config/nodes.json config/nodes.json
 cp /path/to/ds41-flash-tp3-3x-spark/config/site.json config/site.json
