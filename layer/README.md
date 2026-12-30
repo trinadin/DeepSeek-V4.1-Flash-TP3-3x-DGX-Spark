@@ -33,7 +33,26 @@ the worker containers' PID 1 through a role watcher).
   (`asyncio.sleep`), not a blocking sleep. **GET `/v1/admission`** bypasses the
   queue and returns the floor/reservation settings, current `waiters`,
   `inflight_reserve_mib`, `busy_count`, cumulative `wait_count`/`timeout_count`
-  and `longest_wait_ms`.
+  and `longest_wait_ms`, plus the retention fields (`retention_alpha`,
+  `retention_max_mib`, `retention_mib`, `retention_entries`,
+  `retention_peak_mib`, `retention_charged_mib`, `retention_retired_mib`,
+  `retention_evicted_mib`).
+- **Retention reservation** (`DS41_ADMIT_RETENTION_ALPHA`, default 0 = off;
+  this recipe sets 0.10, maximum 32 MiB). While a request is in flight its
+  body-based reservation is the active charge. When the response ends, the
+  active reservation is subtracted and `alpha` of it enters a FIFO retention
+  ledger; the same request is never charged both at once. Admission requires
+  `MemAvailable >= floor + active reservations + retained ledger + arriving
+  reservation`. Oldest entries are released up to
+  `min(MemAvailable rise, allocator-freed MiB)` after a trim when that credit
+  is at least `DS41_ADMIT_RETENTION_RECOVER_MIB` (zero credit if a completion
+  counter changed during that trim), or up to the rise above the
+  idle low-water mark after `DS41_ADMIT_RETENTION_IDLE_S` seconds with the
+  engine idle and no admitted request in flight. If no recovery occurs, old
+  entries roll off partially or fully as needed to fit the newest charge; the
+  ledger never exceeds its cap. The ledger is conserved:
+  `retention_charged_mib = retention_mib + retention_retired_mib +
+  retention_evicted_mib`.
 - **Waiter-triggered trim** (`DS41_TRIM_WAIT_S=5`, default on when trim is
   enabled). When a generation request is waiting for the floor or in-flight
   reservations, `_trim_for_waiter()` calls the same `malloc_trim(0)` directly,
@@ -89,9 +108,13 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_ADMIT_POLL_MS` | `250` | poll interval while held |
 | `DS41_ADMIT_RESERVE_PER_MIB` | `256` | MiB of headroom reserved per MiB of request body while admitted; this recipe sets `80` |
 | `DS41_ADMIT_RESERVE_MAX_MIB` | `1024` | ceiling for one request reservation; also the missing-Content-Length fallback |
+| `DS41_ADMIT_RETENTION_ALPHA` | `0` | fraction of a completed request's active reservation moved to the FIFO retention ledger; this recipe sets `0.10` (0 disables) |
+| `DS41_ADMIT_RETENTION_MAX_MIB` | `32` | ceiling for the whole retention ledger; this recipe leaves it `32` |
+| `DS41_ADMIT_RETENTION_RECOVER_MIB` | `32` | minimum MemAvailable rise (MiB) credited to a trim or sustained idle recovery before retained charges are retired |
+| `DS41_ADMIT_RETENTION_IDLE_S` | `60` | seconds an idle rise above low-water must be sustained before idle recovery retires the oldest retained charges |
 | `DS41_TRIM` | `1` | API-server trim on/off |
-| `DS41_TRIM_FORCE_S` | `60` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run |
-| `DS41_TRIM_FORCE_MAX_RUNNING` | `64` | running-request ceiling for a forced trim |
+| `DS41_TRIM_FORCE_S` | `120` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run; this recipe sets `60` |
+| `DS41_TRIM_FORCE_MAX_RUNNING` | `2` | running-request ceiling for a forced trim; this recipe sets `64` |
 | `DS41_TRIM_POLL_S` | `10` | trim thread poll interval |
 | `DS41_TRIM_WAIT_S` | `5` | when admission is waiting, allow one immediate malloc_trim attempt per this interval |
 | `DS41_TRIM_IDLE_POLLS` | `3` | quiet polls before an idle trim |
@@ -99,7 +122,7 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_TRIM_LOG_MIN_MIB` | `8` | minimum idle trim return worth a log line |
 | `DS41_TRIM_FORCE_LOG_MIN_MIB` | `1` | minimum forced trim return worth a log line |
 
-The code defaults are 1,500 MiB / 180 s (trim 60 / 64). The recipe config overrides them to 1,400 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 80). Lower
+The code defaults are 1,500 MiB / 180 s (trim defaults 120 s / running ceiling 2; this recipe sets 60 / 64). The recipe config overrides them to 1,400 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 80). Retention is off by default (`alpha=0`); this recipe enables `alpha=0.10` with a 32 MiB cap, 32 MiB recovery threshold and 60 s idle sustain. Lower
 `DS41_ADMIT_FLOOR_MIB` only above the steady memguard line; the floor is a
 pause, not a kill. The 64-sequence run logged six 2 GiB warnings and four
 valve drops while trims continued at 16 and 64 running; no OOM or kill.

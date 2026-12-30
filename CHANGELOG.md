@@ -4,6 +4,26 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.19.0 — bounded delayed retention reservation on the floor-1400 stack)** —
+  only the in-container memory layer, its config switches and tests change;
+  source `c39c4777…`, image `spark-ds41f:exp-v116-r1`, floor 1400, body reserve
+  80/MiB cap1024, KV, batch, graph, trim and host settings are unchanged.
+  When an admitted request ends, 10% of its body reservation is moved to a
+  FIFO retention ledger capped at 32 MiB instead of being returned at once;
+  admission counts the ledger in addition to floor and active reservations.
+  The ledger releases oldest-first by trim-attributed `MemAvailable` recovery
+  (credit `min(A rise, allocator-freed)` must be at least 32 MiB; no credit if
+  a completion happened during the trim) or by 60 s of idle recovery at least 32 MiB above the idle
+  low-water mark; at the cap, oldest entries roll off as new ones enter. The
+  code default alpha=0 leaves older configurations behaviour-equivalent; this
+  recipe enables alpha0.10. Full card **56/0** on the repeat; c64 9-rep median
+  about1008 tok/s; card floor about1.66 GiB; soak24/24 trough about1.94 GiB,
+  longest hold184 s; low-baseline test at2.43 GiB returned 9/9 with zero
+  timeouts and a one-waiter increase in engine `wait_count` (the bounded Qmax32
+  concurrency cost at that lower baseline); 13 MiB body200; sampler minimum
+  about1.44 GiB. No memguard kill. The 24 h long-dwell/A-B observation remains
+  open; no complete post-recovery nine-chat gate was run on v2.19.0.
+
 - **2026-12 (v2.18.0 — admission floor 1100→1400 MiB on the same v116 stack)** —
   only `DS41_ADMIT_FLOOR_MIB` changes. At 1100 MiB the floor sat about 76 MiB
   above the host's 1 GiB steady memguard kill line and the gate admitted a

@@ -46,15 +46,41 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def reset_retention_state(alpha=0.0, max_mib=32.0, recover_mib=32.0, idle_s=60.0):
+    """Reset the retention ledger and set its test switches."""
+    ds41layer._retention_queue.clear()
+    ds41layer._retention_mib = 0.0
+    ds41layer._retention_charged_mib = 0.0
+    ds41layer._retention_peak_mib = 0.0
+    ds41layer._retention_retired_mib = 0.0
+    ds41layer._retention_evicted_mib = 0.0
+    ds41layer._retention_idle_low_mib = None
+    ds41layer._retention_idle_rise_since = None
+    ds41layer.ADMIT_RETENTION_ALPHA = alpha
+    ds41layer.ADMIT_RETENTION_MAX_MIB = max_mib
+    ds41layer.ADMIT_RETENTION_RECOVER_MIB = recover_mib
+    ds41layer.ADMIT_RETENTION_IDLE_S = idle_s
+    ds41layer.RETENTION_ENABLED = alpha > 0.0 and max_mib > 0.0
+
+
 class AdmissionTests(unittest.TestCase):
     def setUp(self):
         self.orig_avail = ds41layer._avail_mib
         self.orig_install = ds41layer.install_admission
+        self.orig_retention = (
+            ds41layer.ADMIT_RETENTION_ALPHA,
+            ds41layer.ADMIT_RETENTION_MAX_MIB,
+            ds41layer.ADMIT_RETENTION_RECOVER_MIB,
+            ds41layer.ADMIT_RETENTION_IDLE_S,
+            ds41layer.RETENTION_ENABLED,
+        )
+        reset_retention_state()
         ds41layer._admitting_inflight_mib = 0.0
         ds41layer._admitting_inflight_count = 0
         ds41layer._admit_waiters.clear()
         ds41layer._admit_wait_count = 0
         ds41layer._admit_timeout_count = 0
+        ds41layer._admit_completed_count = 0
         ds41layer._admit_longest_wait_ms = 0.0
         ds41layer._trim_wait_count = 0
         ds41layer._last_wait_trim = 0.0
@@ -67,9 +93,18 @@ class AdmissionTests(unittest.TestCase):
         ds41layer._admit_waiters.clear()
         ds41layer._admit_wait_count = 0
         ds41layer._admit_timeout_count = 0
+        ds41layer._admit_completed_count = 0
         ds41layer._admit_longest_wait_ms = 0.0
         ds41layer._trim_wait_count = 0
         ds41layer._last_wait_trim = 0.0
+        reset_retention_state()
+        (
+            ds41layer.ADMIT_RETENTION_ALPHA,
+            ds41layer.ADMIT_RETENTION_MAX_MIB,
+            ds41layer.ADMIT_RETENTION_RECOVER_MIB,
+            ds41layer.ADMIT_RETENTION_IDLE_S,
+            ds41layer.RETENTION_ENABLED,
+        ) = self.orig_retention
 
     def test_room_high_does_not_wait(self):
         ds41layer._avail_mib = lambda: 5000.0
@@ -384,6 +419,204 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(app.middleware, [])
         finally:
             ds41layer.ADMIT_ENABLED = old
+
+    # --- retention reservation ---------------------------------------------------
+
+    def _finish(self, reserve_mib):
+        """Admit and finish one request with a 5000 MiB room test world."""
+        old_avail = ds41layer._avail_mib
+        ds41layer._avail_mib = lambda: 5000.0
+        try:
+            admitted, _ = run(ds41layer._acquire_admit_slot(reserve_mib))
+            self.assertTrue(admitted)
+            ds41layer._release_admit_slot(reserve_mib)
+        finally:
+            ds41layer._avail_mib = old_avail
+
+    def test_retention_disabled_by_default_keeps_previous_behavior(self):
+        self._finish(400.0)
+        self.assertEqual(ds41layer._retention_mib, 0.0)
+        self.assertEqual(ds41layer._retention_queue, ds41layer.deque())
+        snap = ds41layer.admission_snapshot()
+        self.assertEqual(snap["retention_alpha"], 0.0)
+        self.assertEqual(snap["retention_mib"], 0.0)
+
+    def test_completed_request_transfers_alpha_from_active_to_retention(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0)
+        old_avail = ds41layer._avail_mib
+        ds41layer._avail_mib = lambda: 5000.0
+        try:
+            admitted, _ = run(ds41layer._acquire_admit_slot(400.0))
+            self.assertTrue(admitted)
+            self.assertEqual(ds41layer._admitting_inflight_mib, 400.0)
+            self.assertEqual(ds41layer._retention_mib, 0.0)
+            ds41layer._release_admit_slot(400.0)
+        finally:
+            ds41layer._avail_mib = old_avail
+        self.assertEqual(ds41layer._admitting_inflight_mib, 0.0)
+        self.assertEqual(ds41layer._retention_mib, 40.0)
+        self.assertEqual(list(ds41layer._retention_queue), [40.0])
+        self.assertEqual(ds41layer.admission_snapshot()["retention_entries"], 1)
+
+    def test_retention_is_counted_in_admission_threshold(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0)
+        self._finish(400.0)  # Q = 40 MiB
+        values = iter([1099.0, 1100.0])
+        old_avail = ds41layer._avail_mib
+        ds41layer._avail_mib = lambda: next(values, 2000.0)
+        try:
+            admitted, held = run(ds41layer._acquire_admit_slot(60.0))
+            self.assertTrue(admitted)
+            self.assertGreaterEqual(held, 0.0)
+        finally:
+            ds41layer._avail_mib = old_avail
+        # 1000 floor + 40 retained + 60 new reserve = 1100; 1099 was not enough.
+        self.assertEqual(ds41layer._admitting_inflight_mib, 60.0)
+        ds41layer._release_admit_slot(60.0)
+
+    def test_retention_cap_rolls_oldest_and_never_exceeds_max(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0)
+        self._finish(240.0)  # q=24
+        self._finish(240.0)  # q=24 -> Q=48
+        self.assertEqual(ds41layer._retention_mib, 48.0)
+        self.assertEqual(len(ds41layer._retention_queue), 2)
+        self._finish(600.0)  # q=48; both old q are evicted
+        self.assertEqual(ds41layer._retention_mib, 48.0)
+        self.assertEqual(len(ds41layer._retention_queue), 1)
+        self.assertAlmostEqual(ds41layer._retention_evicted_mib, 48.0)
+        self.assertGreaterEqual(ds41layer._retention_peak_mib, 48.0)
+        self.assertAlmostEqual(
+            ds41layer._retention_charged_mib,
+            ds41layer._retention_mib
+            + ds41layer._retention_retired_mib
+            + ds41layer._retention_evicted_mib,
+        )
+
+    def test_single_large_retained_charge_is_clamped_to_cap(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0)
+        self._finish(2000.0)  # ten percent would be 200; cap is 48
+        self.assertEqual(ds41layer._retention_mib, 48.0)
+        self.assertEqual(list(ds41layer._retention_queue), [48.0])
+
+    def test_cap_refills_to_limit_by_partial_eviction(self):
+        reset_retention_state(alpha=0.10, max_mib=32.0)
+        for _ in range(3):
+            self._finish(152.61)  # q = 15.261 each
+        self.assertAlmostEqual(ds41layer._retention_mib, 32.0)
+        self.assertLessEqual(ds41layer._retention_mib, 32.0 + 1e-9)
+        self.assertEqual(len(ds41layer._retention_queue), 3)
+        self.assertAlmostEqual(ds41layer._retention_evicted_mib, 3 * 15.261 - 32.0)
+
+    def test_failed_admission_does_not_create_retention(self):
+        reset_retention_state(alpha=0.10)
+        old_avail = ds41layer._avail_mib
+        ds41layer._avail_mib = lambda: 500.0
+        try:
+            admitted, _ = run(ds41layer._acquire_admit_slot(60.0))
+            self.assertFalse(admitted)
+        finally:
+            ds41layer._avail_mib = old_avail
+        self.assertEqual(ds41layer._retention_mib, 0.0)
+        self.assertEqual(ds41layer._retention_queue, ds41layer.deque())
+
+    def test_trim_that_raises_available_retires_oldest_retention(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0, recover_mib=32.0)
+        self._finish(200.0)  # q=20
+        self._finish(200.0)  # q=20 -> Q=40
+        old_trim, old_avail = ds41layer._trim, ds41layer._avail_mib
+        old_enabled, old_wait, old_last = (
+            ds41layer.TRIM_ENABLED,
+            ds41layer.TRIM_WAIT_S,
+            ds41layer._last_wait_trim,
+        )
+        ds41layer.TRIM_ENABLED = True
+        ds41layer.TRIM_WAIT_S = 5.0
+        ds41layer._last_wait_trim = 0.0
+        ds41layer._avail_mib = lambda: 900.0
+
+        def fake_trim():
+            ds41layer._avail_mib = lambda: 940.0
+            return 40.0, 1.0
+
+        ds41layer._trim = fake_trim
+        try:
+            self.assertTrue(ds41layer._trim_for_waiter())
+        finally:
+            ds41layer._trim, ds41layer._avail_mib = old_trim, old_avail
+            ds41layer.TRIM_ENABLED, ds41layer.TRIM_WAIT_S = old_enabled, old_wait
+            ds41layer._last_wait_trim = old_last
+        self.assertEqual(ds41layer._retention_mib, 0.0)
+        self.assertAlmostEqual(ds41layer._retention_retired_mib, 40.0)
+
+    def test_trim_credit_is_capped_by_observed_rise_and_trim_freed(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0, recover_mib=32.0)
+        self._finish(200.0)  # q=20
+        self._finish(200.0)  # q=20 -> Q=40
+        # Allocator reports 40 but A rises only 35: retire 35, leave 5.
+        self.assertAlmostEqual(ds41layer._retention_on_trim(900.0, 935.0, 40.0, False), 35.0)
+        self.assertAlmostEqual(ds41layer._retention_mib, 5.0)
+        # A smaller than RECOVER cannot retire even if allocator reports more.
+        self.assertEqual(ds41layer._retention_on_trim(900.0, 920.0, 40.0, False), 0.0)
+        # Allocator reports only 20 while A rises 40: credit is capped at 20.
+        self.assertEqual(ds41layer._retention_on_trim(900.0, 940.0, 20.0, False), 0.0)
+        self.assertAlmostEqual(ds41layer._retention_mib, 5.0)
+
+    def test_trim_does_not_credit_a_concurrent_completion(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0, recover_mib=32.0)
+        self._finish(400.0)  # q=40
+        # A completion during the trim may explain the rise: no credit.
+        self.assertEqual(
+            ds41layer._retention_on_trim(900.0, 980.0, 40.0, True),
+            0.0,
+        )
+        self.assertEqual(ds41layer._retention_mib, 40.0)
+        # With no concurrent completion, the trim-attributable rise retires.
+        self.assertAlmostEqual(
+            ds41layer._retention_on_trim(900.0, 980.0, 40.0, False),
+            40.0,
+        )
+        self.assertEqual(ds41layer._retention_mib, 0.0)
+
+    def test_sustained_idle_recovery_retires_retention(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0, recover_mib=32.0, idle_s=60.0)
+        self._finish(200.0)  # q=20
+        self._finish(200.0)  # q=20 -> Q=40
+        # A low-water read does not retire anything.
+        ds41layer._retention_idle_tick(1000.0, now=0.0)
+        self.assertEqual(ds41layer._retention_mib, 40.0)
+        # A rise >= 32 starts the sustained-recovery clock, but 59 s is not enough.
+        ds41layer._retention_idle_tick(1035.0, now=10.0)
+        ds41layer._retention_idle_tick(1035.0, now=69.0)
+        self.assertEqual(ds41layer._retention_mib, 40.0)
+        ds41layer._retention_idle_tick(1035.0, now=70.0)
+        self.assertEqual(ds41layer._retention_mib, 5.0)
+        self.assertAlmostEqual(ds41layer._retention_retired_mib, 35.0)
+
+    def test_idle_retention_is_frozen_while_request_is_in_flight(self):
+        reset_retention_state(alpha=0.10, recover_mib=32.0, idle_s=60.0)
+        self._finish(200.0)  # Q=20
+        ds41layer._admitting_inflight_count = 1
+        ds41layer._retention_idle_tick(1100.0, now=0.0)
+        ds41layer._retention_idle_tick(1200.0, now=120.0)
+        self.assertEqual(ds41layer._retention_mib, 20.0)
+        self.assertIsNone(ds41layer._retention_idle_low_mib)
+        ds41layer._admitting_inflight_count = 0
+
+    def test_admission_snapshot_exposes_retention_ledger(self):
+        reset_retention_state(alpha=0.10, max_mib=48.0)
+        self._finish(400.0)
+        snap = ds41layer.admission_snapshot()
+        self.assertEqual(snap["retention_alpha"], 0.10)
+        self.assertEqual(snap["retention_max_mib"], 48.0)
+        self.assertEqual(snap["retention_mib"], 40.0)
+        self.assertEqual(snap["retention_entries"], 1)
+        self.assertGreaterEqual(snap["retention_peak_mib"], 40.0)
+        self.assertAlmostEqual(
+            snap["retention_charged_mib"],
+            snap["retention_mib"]
+            + snap["retention_retired_mib"]
+            + snap["retention_evicted_mib"],
+        )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,68 @@
 # Validation
 
+## 2.19.0 — bounded delayed retention reservation
+
+No source, image, KV, batch, graph, host or trim change. Only the in-container
+memory layer, its four retention switches and its tests change. While a
+request is active its admission charge is the existing body-based reservation
+`r=min(1024 MiB, 80 × Content-Length MiB)`. When the response ends, `r` is
+subtracted and `q=0.10·r` is added to a FIFO retention ledger `Q` capped at
+32 MiB; admission becomes `MemAvailable >= 1400 + Σactive r + Q + r_new`.
+Oldest ledger entries are released exactly up to a trim-attributed recovery
+credit `min(A_after−A_before, allocator-freed MiB)` when that credit is at
+least 32 MiB, zero if a completion occurred during the trim, or up to an idle
+recovery of at least 32 MiB above
+the idle low-water mark sustained for 60 s with no admitted request in flight.
+At the cap, oldest entries roll off as new ones enter. The layer's default
+alpha is 0; this recipe sets 0.10, maximum 32 MiB.
+
+The 32 MiB cap preserves seven 152.61 MiB (410K-token) charges at the planned
+2503.5 MiB low-baseline (3.2 MiB slack) and leaves a cap-size 13 MiB-body
+request admissible at the late-life minimum (`1400+32+1024=2456 MiB` against
+2480 MiB).
+
+**Evidence.** The layer booted cleanly three times. A full card, after fixing
+a check-name match that had skipped one log-presence check (the required log
+string is present), is **56/0** with no missing checks: c1..64 = 65.07 / 224.59 / 411.28 / 529.28 / 648.95 /
+790.94 / 975.01 tok/s; c64 nine-rep median 1008.0; card MemAvailable minimum
+1698 MiB (bar 1200); 1M decode 74.55 tok/s after 157.4 s; quality, protocol,
+NaN, fingerprint and concurrency pass. One earlier card run missed the c32 and
+c64 speed floors (c32 0.953×, c64 mean 0.967× with median 902.55); the repeat
+passed, and the short-prompt requests' retention charges are negligible
+(under 0.01 MiB each), so the miss was run variation rather than a retention
+effect.
+
+The six-wave 512-token soak returned 24/24: trough 1987.6 MiB, settled
+2849.9 MiB, zero timeouts, longest hold 184.3 s. Admission polling found
+`Qmax=32`, peak32, charged1196.3, retired497.7, evicted666.6 MiB, with
+`charged = current + retired + evicted` and no Q above 32.
+
+After the soak, a temporary ballast lowered idle `MemAvailable` to
+2485.6 MiB (about 18 MiB below the planned 2503.5, of which 14.4 MiB is below
+the 2500 target because of test-process/host overhead; still inside the
+observed late-life band).
+With Q=32, all nine 410K-token chats returned; timeouts0; longest door hold
+193.6 s; TTFT median240.84 s, max431.2 s (previous release 242.68 / 434.72).
+Because only 1053.6 MiB of active budget remained, six 152.61 MiB charges fit
+concurrently instead of seven, and engine `wait_count` increased by 3 rather
+than 2; this bounded one-waiter cost was accepted after reviewing that 9/9
+returned, timeouts stayed zero, hold time did not worsen, and the 2 s sampler
+minimum stayed at 1474.5 MiB (above the 1400 floor). A 13 MiB-body request
+returned 200 with Q=32 active; post-test MemAvailable was 2361.7 MiB; ledger
+after the test: charged1333.6, retired590.7, evicted710.9.
+
+The unit suite is now **33/33** (20 prior +13 retention tests covering active
+to retained transfer without double-charge, threshold accounting, partial FIFO
+cap fill, single-charge clamp, failed admission, exact trim credit, concurrent
+completion exclusion, sustained idle recovery, in-flight freeze, snapshot
+conservation and disabled-by-default equivalence). No memguard/OOM kill or
+host OOM occurred. The 24 h organic drift/A-B observation remains open, and
+no complete post-recovery nine-chat gate was run on v2.19.0 (the final boot
+verified the layer and adopted it on the full card/soak/low-baseline evidence
+without re-running the card). The 0.10/32 MiB choice is intentionally bounded:
+if the low-baseline wait cost or later drift proves unacceptable, the cap can
+be reduced or the layer disabled without affecting engine source or KV.
+
 ## 2.18.0 — admission floor 1100→1400 MiB
 
 Only `DS41_ADMIT_FLOOR_MIB` changes; the source (`c39c4777…`), image

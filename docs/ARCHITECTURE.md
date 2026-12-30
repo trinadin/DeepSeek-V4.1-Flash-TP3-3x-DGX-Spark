@@ -59,11 +59,15 @@ parts that define this serving posture:
   container: admission on the API server, trim also in the worker containers'
   PID 1. It restores the front-door admission (floor 1,400 MiB, FIFO waits),
   adds an in-flight reservation (80 MiB per MiB of request body in this
-  recipe; capped at 1024 MiB), returns a JSON 503 with Retry-After 5 when the
+  recipe; capped at 1024 MiB), and on completion moves 10% of that reservation
+  into a FIFO retention ledger capped at 32 MiB; admission counts floor,
+  active reservations, the retained ledger and the arriving request. The
+  ledger is returned oldest-first on recovery with at least 32 MiB of
+  trim-attributed rise or sustained idle recovery, or rolled at its cap. It returns a JSON 503 with Retry-After 5 when the
   wait limit expires, and runs the API-server `malloc_trim` (idle 30 s, forced
   every 60 s while at most 64 requests run, plus an immediate attempt when
   admission has a waiter, throttled to 5 s). `GET /v1/admission` exposes its
-  counters. It
+  counters and retention fields. It
   adds no source patch, no engine change and no host change; it is fail-open.
 - **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
   `tools/vm-drop-caches`) drops clean file cache when true headroom falls
@@ -99,11 +103,11 @@ The memory controls form a ladder, from early action to the kill line:
    the validation and recovered about 1.3 GiB.
 2. **Warning line** — MemAvailable below 2 GiB: the memguard logs an early
    warning only; it does not kill.
-3. **Admission** — MemAvailable below 1,400 MiB: hold a new generation request
-   in the FIFO queue until the floor plus all in-flight reservations, including
-   the arriving request's own, is reached; at the 1800 s cap it answers JSON 503
-   `admission_timeout` with `Retry-After: 5`. It never holds `/health` or
-   `/metrics`.
+3. **Admission + retention** — MemAvailable below 1,400 MiB or below the floor
+   plus all in-flight reservations (including the arriving request's own) and
+   the bounded retention ledger: hold a new generation request in the FIFO
+   queue; at the 1800 s cap it answers JSON 503 `admission_timeout` with
+   `Retry-After: 5`. It never holds `/health` or `/metrics`.
 4. **Trim** — during quiet or low-traffic spells, return glibc-freed pages to
    the kernel; six forced trims returned about half a gigabyte in total in the
    memory-layer validation.

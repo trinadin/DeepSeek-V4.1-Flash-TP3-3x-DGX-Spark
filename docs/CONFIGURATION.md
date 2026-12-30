@@ -87,7 +87,7 @@ fields listed below.
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_ADMIT_RETENTION_ALPHA=0.1`, `DS41_ADMIT_RETENTION_MAX_MIB=32`, `DS41_ADMIT_RETENTION_RECOVER_MIB=32`, `DS41_ADMIT_RETENTION_IDLE_S=60`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -165,12 +165,25 @@ The arm sets the layer switches explicitly. The layer code's built-in defaults a
   joins a FIFO queue and is admitted only when `MemAvailable ≥ floor +
   every in-flight reservation + the arriving request's own`. Each admitted chat request reserves
   `80 MiB × Content-Length MiB`, capped at 1024 MiB; a missing Content-Length
-  takes the maximum. The reservation is released when the response ends. On
+  takes the maximum. When the response ends the active reservation is replaced
+  by the retention charge (`alpha=0` releases it immediately). On
   wait-limit expiry the middleware returns JSON 503 `admission_timeout` with
   `Retry-After: 5` and adds no reservation. The hold uses `asyncio.sleep` in
   the event loop; `/health`, `/metrics` and the model list are never held.
   `GET /v1/admission` reports the current queue and cumulative wait/timeout
-  counters.
+  counters plus the retention fields.
+- `DS41_ADMIT_RETENTION_ALPHA=0.1`, `..._MAX_MIB=32`, `..._RECOVER_MIB=32`,
+  `..._IDLE_S=60`: when an admitted response ends, `alpha` of its body
+  reservation (10%, so a 410K-token chat with a ~1.9 MiB body leaves about
+  15.3 MiB) moves from the active sum into a FIFO retention ledger; the charge
+  is capped at 32 MiB. Admission uses `MemAvailable >= floor + active
+  reservations + ledger + arriving reservation`. Oldest entries are released
+  up to `min(MemAvailable rise, allocator-freed MiB)` on a trim when that
+  credit is at least 32 MiB (zero credit if a completion happened during the
+  trim), or up to the rise above idle
+  low-water after 60 s with the engine idle and no admitted request in flight.
+  If no recovery occurs, the oldest entries roll off at the cap. The layer
+  default `alpha=0` disables all retention mutations; it is enabled here.
 - `DS41_TRIM=1`, idle after 30 s (3 × 10 s polls), forced every 60 s while at
   most 64 requests run. When admission has a waiting request it also calls
   `malloc_trim(0)` directly, throttled to one attempt per 5 s
