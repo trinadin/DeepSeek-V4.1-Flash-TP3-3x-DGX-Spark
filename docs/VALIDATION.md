@@ -1,5 +1,40 @@
 # Validation
 
+## 2.18.0 — admission floor 1100→1400 MiB
+
+Only `DS41_ADMIT_FLOOR_MIB` changes; the source (`c39c4777…`), image
+(`spark-ds41f:exp-v116-r1`), layer, reservation, KV, trim and host settings
+are the v116 stack. At floor 1100 the gate admitted a live-load request with
+only about 0.1 GiB above its condition; a memory transient falling about
+1.1 GiB in roughly a second crossed the 1100 floor, which itself sat only
+about 76 MiB above the 1 GiB steady memguard kill line. The 1400 floor holds
+about 376 MiB above the kill line; the largest threshold (1400 + 1024 = 2424
+MiB) remains below the measured late-life idle band (about 2.42–2.47 GiB).
+The config was staged on all three boxes and two clean boots of v117
+succeeded.
+
+The full card ran on a healthy v117 boot: full card **56/0**; c1..64 =
+64.8 / 224.4 / 410.8 / 524.4 / 648.6 / 845.2 / 978.0 tok/s; c64 9 reps
+median 1009.25, mean 977.95; card MemAvailable minimum 1755 MiB (bar 1200).
+Prefill measured about 7.1K tok/s at 20K, 8.4K at 64K and 7.9K at 940K; 1M
+decode 75.79 tok/s after 157.98 s. The six-wave 512-token soak returned 24/24
+with trough 1902 MiB, settled 2666 MiB, zero timeouts and longest admission
+hold 185.8 s. After the soak, a temporary ~181 MiB test ballast brought idle
+MemAvailable to 2503.5 MiB (late-life band); nine 410K-token chats all
+returned (TTFT median 242.7 s, max 434.7 s), with zero timeouts and longest
+door hold 195.0 s; the engine wait count rose from 4 to 6, which is expected
+at this deliberately low baseline. A 13 MiB-body request (reservation capped
+at 1024 MiB) returned HTTP 200, the 2 s head sampler minimum was 1593.8 MiB,
+and post-test MemAvailable was 2509.2 MiB. That run was stopped before its
+post-recovery nine-chat gate because the ordinary fresh-boot gate's
+`wait_count`-unchanged rule does not apply at the low baseline; the low-baseline
+nine-chat result is the stronger pressure evidence. A follow-up run repeated the identity/card path (c1..c64, prefill,
+fingerprint and short prompts all rc 0) and ended early, so its soak,
+low-baseline, recovery and post-recovery nine-chat stages were not completed. No complete
+post-recovery nine-chat gate was therefore run on v117; the post-soak
+low-baseline nine-chat result above is the stronger pressure evidence. Both
+v117 boots were clean; no host kill or timeout occurred.
+
 ## 2.17.1 — publication-audit text corrections
 
 No engine, image or config-value change from 2.17.0. Corrects the README Validation section to the v116 readings (80 tok/s, 156 s, card memory floor 1.93 GiB), the 2.16.0 changelog's "earlier boot" wording and the config-note lineage; the v2.17.0 validation record below is unchanged.

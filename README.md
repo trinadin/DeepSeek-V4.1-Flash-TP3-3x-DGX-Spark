@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.17.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.18.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,35 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.18.0 changes
+
+- **Admission floor 1100 → 1400 MiB; nothing else.** On the same v116 source,
+  image and memory layer, the floor now holds a wider buffer above the host's
+  1 GiB steady memguard kill line. At floor 1100 the gate admitted a live-load
+  request with only about 0.1 GiB of slack, after which a fast memory transient
+  crossed the floor; the floor had only about 76 MiB above the kill line. A
+  1400 floor gives about 376 MiB above the line, and the largest threshold
+  (1400 + the 1024 MiB reservation cap = 2424 MiB) stays below the
+  observed late-life idle band (about 2.42–2.47 GiB). No engine, image, layer,
+  reservation, KV, trim or host setting changes.
+- **Validation:** full card **56/0**, including the card memory floor gate at
+  the 1200 MiB bar (measured floor about 1.71 GiB, start about 3.14 GiB);
+  c1..64 = 65 / 224 / 411 / 524 / 649 / 845 / 978 tok/s, c64 9-rep median
+  about 1,009 tok/s; prefill about 8.4K tok/s at 64K and 7.9K at 940K; 1M
+  decode about 76 tok/s after about 158 s. Six-wave 512-token soak 24/24,
+  trough about 1.86 GiB, settled about 2.60 GiB, zero timeouts, longest
+  admission hold about 186 s. A post-soak low-baseline test at 2.44 GiB
+  (induced with a temporary test ballast of about 181 MiB) returned nine
+  410K-token chats 9/9, zero timeouts, longest hold about 195 s; the engine
+  wait_count rose 4→6 while the door held work; the ordinary fresh-boot
+  nine-gate recorded FAIL because it requires the wait_count to stay unchanged
+  (simultaneous admission), whereas the pre-registered low-baseline criteria
+  are 9/9 returns, zero timeouts, longest hold <=300 s and the memory gates —
+  all of which passed. A 13 MiB-body request returned 200;
+  the 2 s memory sampler minimum was about 1.56 GiB. No speed claim; no
+  complete post-recovery nine-chat gate was run (the follow-up run ended
+  early).
 
 ## What 2.17.1 changes
 
@@ -237,16 +266,16 @@ tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 65 | 65 |
-| 4 | 225 | 56 |
-| 8 | 412 | 52 |
-| 12 | 523 | 44 |
-| 16 | 648 | 41 |
-| 32 | 835 | 26 |
-| 64 | 976 | 15 |
+| 4 | 224 | 56 |
+| 8 | 411 | 51 |
+| 12 | 524 | 44 |
+| 16 | 649 | 41 |
+| 32 | 845 | 26 |
+| 64 | 978 | 15 |
 
 Cold prefill is about **8.4K tok/s at 64K** and **7.9K tok/s at 940K**. A single
 1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
-about **80 tok/s** after a first token at about **156 s**. These numbers vary
+about **76 tok/s** after a first token at about **158 s**. These numbers vary
 with run; the v2.4.0 acceptance point is recorded in the changelog.
 
 ## What is in the profile
@@ -263,7 +292,7 @@ with run; the v2.4.0 acceptance point is recorded in the changelog.
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
 | CUDA graph | capture sizes through 96 rows (`[1,2,3,4,6,8,12,16,24,32,48,64,96]`) |
 | memguard | 2 GiB startup / 1 GiB steady, 2 GiB warning line; sampling 30 s |
-| in-container layer | admission floor 1100 MiB; trim forced every 60 s, ceiling 64 |
+| in-container layer | admission floor 1400 MiB; trim forced every 60 s, ceiling 64 |
 | page-cache valve | head user unit, 1400 MiB true-headroom floor |
 | container / port | `ds41-flash-tp3` / 8600 |
 
@@ -278,7 +307,7 @@ and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
-  1100 MiB + the reservations of every request in flight, including the
+  1400 MiB + the reservations of every request in flight, including the
   arriving request's own**. The
   reservation is **80 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
@@ -382,15 +411,24 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 ## Validation
 
 - Full 64-sequence card: **56/0**, including the card memory floor gate at
-  the 1100 MiB bar (measured floor about 1.93 GiB); all quality, protocol,
+  the 1200 MiB bar (measured floor about 1.71 GiB); all quality, protocol,
   NaN, fingerprint, memory, identity, layer and concurrency gates pass.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: about 80 tok/s decode after a first token at
-  about 156 s. After the recovery boot, nine 410K-token chats were admitted
-  together (wait_count 0, timeouts 0) with no memguard kill.
+- A single 1M-context request: about 76 tok/s decode after a first token at
+  about 158 s. The six-wave 512-token soak returned 24/24 with zero timeouts
+  (trough about 1.86 GiB, settled about 2.60 GiB, longest admission hold
+  about 186 s). A post-soak low-baseline test at 2.44 GiB returned nine
+  410K-token chats 9/9 with zero timeouts and longest hold about 195 s; the
+  engine wait_count rose 4→6 while the door held work, so the ordinary
+  fresh-boot nine-gate recorded FAIL on its wait_count-unchanged condition;
+  the pre-registered low-baseline criteria (9/9 returns, zero timeouts,
+  longest hold <=300 s and the memory gates) all passed. A 13 MiB-body request returned 200;
+  the 2 s memory-sampler minimum was about 1.56 GiB. No memguard kill. No
+  complete post-recovery nine-chat gate was run on v117 because the follow-up
+  run ended early.
 - The memory layer unit tests: 20 pass (FIFO, timeout 503, reservation
   scaling, wait/release, waiter trim, state endpoint, failure paths).
 

@@ -109,7 +109,7 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   the answer; 32 tokens often ends inside the thinking block. The answer may be
   in `reasoning` rather than `content` when thinking is on.
 - A request that arrives when MemAvailable is below the admission floor
-  (1100 MiB) — or below the floor plus the reservations in flight, including the
+  (1400 MiB) — or below the floor plus the reservations in flight, including the
   arrival's own — is held in the
   event loop; it proceeds when room is available. At 1800 s without room the
   layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no

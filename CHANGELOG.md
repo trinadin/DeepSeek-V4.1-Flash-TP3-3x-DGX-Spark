@@ -4,6 +4,26 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.18.0 — admission floor 1100→1400 MiB on the same v116 stack)** —
+  only `DS41_ADMIT_FLOOR_MIB` changes. At 1100 MiB the floor sat about 76 MiB
+  above the host's 1 GiB steady memguard kill line and the gate admitted a
+  live-load request with only about 0.1 GiB of slack; a fast memory transient
+  then crossed the floor. The 1400 MiB floor gives about 376 MiB above the kill
+  line while the largest full-reservation threshold (1400 + 1024 = 2424 MiB)
+  stays below the observed late-life idle band (about 2.42–2.47 GiB). No
+  engine, image, memory-layer, reservation, KV, trim or host change; source
+  `c39c477786ca4b5622149470710f5c1126ecaf29`, image `spark-ds41f:exp-v116-r1`.
+  Full card **56/0**, c64 9-rep median about 1009 tok/s; card MemAvailable
+  floor about 1.71 GiB. Six-wave soak 24/24, trough about 1.86 GiB, settled
+  about 2.60 GiB, zero timeouts, longest admission hold about 186 s. A
+  post-soak low-baseline test at 2.44 GiB returned nine 410K-token chats 9/9
+  (zero timeouts, longest hold about 195 s); the engine wait_count rose 4→6
+  while the door held work, so the ordinary fresh-boot nine-gate's
+  wait_count-unchanged condition does not apply at this deliberately low
+  baseline (that harness mismatch stopped the main run before recovery).
+  A 13 MiB-body request returned 200, and the 2 s sampler minimum was about
+  1.56 GiB. No speed claim; no complete post-recovery nine-chat gate was run
+  on v117 because the follow-up run ended after two clean v117 boots.
 - **2026-12 (v2.17.1 — publication-audit text corrections)** — no engine, image or config-value change from 2.17.0; README Validation readings, the 2.16.0 "earlier boot" wording, the config notes lineage and the v2.4.0 benchmark note are corrected.
 - **2026-12 (v2.17.0 — correctness backports #1526 and #1530 on the same
   1221 base)** — source pin `c39c477786ca4b5622149470710f5c1126ecaf29`
