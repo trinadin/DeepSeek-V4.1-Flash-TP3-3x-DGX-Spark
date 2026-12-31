@@ -1,5 +1,53 @@
 # Validation
 
+## 2.20.0 — work-conserving admission with aged-head relief
+
+No source, image, KV, batch, graph, host or trim change. On top of the v2.19.0
+retention layer, admission no longer requires the queue head to fit before
+smaller requests behind it are considered. With `DS41_ADMIT_BACKFILL=1`, the
+oldest waiter satisfying `MemAvailable >= 1400 + Σactive r + Q + r_i` is
+admitted. If nothing is active and the head has waited at least 300 s, and it
+fits at a floor reduced by `DS41_ADMIT_FLOOR_RELIEF_MIB=100` (1300 MiB) but
+not at the normal floor, that head is admitted first as a one-decision
+priority relief; each aged head gets one relief decision, and non-aged and
+ordinary decisions use the unrelieved floor. The
+layer defaults remain off (`DS41_ADMIT_BACKFILL=0`, relief0), so previous
+configurations are behaviour-equivalent. The recipe enables backfill and
+relief100 MiB/300 s.
+
+**Evidence.** The candidate booted with the layer and all three scheduler
+switches armed. The full card is **56/0**: c1..64 = 65 / 224 / 412 / 529 /
+642 / 820 / 979 tok/s; c64 nine-rep mean 979.1 tok/s (median 998.7); prefill
+about 7.7K–8.3K tok/s; 1M decode 79.5 tok/s after 158.8 s; card MemAvailable
+minimum 1833 MiB (bar1200); quality 14/14, V2/V3, protocol, NaN, fingerprint
+and concurrency passed. The six-wave 512-token soak returned 24/24: trough
+1931.0 MiB, settled 2731.0 MiB, zero timeouts; the boot-cumulative longest
+hold was 185.2 s, and the soak itself added no waits (max_waiters 0); the
+retention ledger stayed at or below 32 MiB with charged = current + retired +
+evicted, and `backfill_admits`/`relief_admits` remained zero because the
+requests were uniformly sized and their fits were ordinary.
+
+After the soak, a temporary ballast lowered idle MemAvailable to 2484.7 MiB.
+With Q=32, all nine 410K-token chats returned; timeouts0; longest door hold
+197.2 s (within the pre-registered 300 s limit); TTFT median244.2 s, max
+437.6 s. At that baseline six large charges fit concurrently instead of seven
+and engine `wait_count` rose by 3; the low-baseline gate reports wait_count
+rather than limiting it, and its pass criteria are 9/9 returns, zero timeouts,
+longest hold <=300 s and the memory floor. The 2 s sampler minimum was
+1574.4 MiB. A 13 MiB-body request returned 200 and the big-body gate passed.
+No memguard/OOM kill occurred.
+
+The unit suite is **41/41** (20 prior +13 retention +8 scheduler tests:
+backfill behind a non-fitting head, default head-of-line blocking, FIFO among
+fitting waiters, aged relief only when idle, relief priority and repetition, a
+non-fitting aged head still backfilling, and snapshot fields). The new
+scheduler paths were silent in the uniform-size runs above. A controlled
+mixed-size engine probe was prepared but not completed before release, so the
+live backfill/aged-relief behaviour is evidenced by the unit suite and exposed
+through `/v1/admission` counters for live observation. A complete
+post-recovery nine-chat gate was not run, and the 24 h long-dwell/A-B
+observation remains open.
+
 ## 2.19.0 — bounded delayed retention reservation
 
 No source, image, KV, batch, graph, host or trim change. Only the in-container

@@ -110,15 +110,18 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   in `reasoning` rather than `content` when thinking is on.
 - A request that arrives when MemAvailable is below the admission floor
   (1400 MiB) — or below the floor plus the active reservations in flight,
-  including the arrival's own, plus the bounded retention ledger — is held in
-  the event loop; it proceeds when room is available. At 1800 s without room the
+  including the arrival's own, plus the bounded retention ledger — is queued in
+  the event loop; the oldest waiter whose own reserve fits is admitted even if
+  the head does not fit. Each idle head aged 300 s gets one priority decision at
+  a 100 MiB lower floor (1300 MiB) when it fits there. At 1800 s without room the
   layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no
   reservation. Each admitted chat request reserves 80 MiB per MiB of request
   body (capped at 1024 MiB; missing Content-Length takes the maximum). When a
   request waits, the layer also calls malloc_trim directly, at most once per
   5 s. The layer logs `held a request ... ms` (throttled) with the in-flight
-  reserve. `/health` and `/metrics` answer during the hold; GET
-  `/v1/admission` shows the live waiters and cumulative wait/timeout counters.
+  reserve, its own reservation and the mode (`fifo`, `backfill` or `relief`).
+  `/health` and `/metrics` answer during the hold; GET `/v1/admission` shows
+  the live waiters, cumulative wait/timeout counters and scheduler counters.
   A very long hold is a signal that the node is under memory pressure; see
   the guard section.
 - `/health` can answer while a rank is dead after a guard stop; check

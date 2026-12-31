@@ -21,6 +21,12 @@ Two small protections run only in PID 1 of each container (admission on the API 
   retained charges are returned when a trim or sustained idle recovery raises
   MemAvailable, and roll off when the ledger cap is needed. With alpha 0 (the default)
   the behaviour is identical to the previous own-reserve layer.
+* Optional work-conserving admission (DS41_ADMIT_BACKFILL=1): the oldest waiter whose
+  own reserve fits the floor, active reservations and retention ledger is admitted;
+  a large request that does not fit at the head no longer blocks smaller requests
+  behind it. An aged head (DS41_ADMIT_RELIEF_AFTER_S) gets priority relief at a
+  bounded lower floor (DS41_ADMIT_FLOOR_RELIEF_MIB) when nothing is active, so
+  fairness and progress are preserved. Both are off by default.
 
 Neither touches the engine, the scheduler, the KV pool or the tokenizer. Both are
 fail-open: a broken hook or an unreadable /proc/meminfo must not stop a boot or fail a
@@ -32,7 +38,9 @@ DS41_ADMIT=1, DS41_ADMIT_FLOOR_MIB=1500, DS41_ADMIT_MAX_WAIT_S=180,
 DS41_ADMIT_POLL_MS=250, DS41_ADMIT_RESERVE_PER_MIB=256,
 DS41_ADMIT_RESERVE_MAX_MIB=1024, DS41_ADMIT_RETENTION_ALPHA=0,
 DS41_ADMIT_RETENTION_MAX_MIB=32, DS41_ADMIT_RETENTION_RECOVER_MIB=32,
-DS41_ADMIT_RETENTION_IDLE_S=60, DS41_TRIM_WAIT_S=5,
+DS41_ADMIT_RETENTION_IDLE_S=60, DS41_ADMIT_BACKFILL=0,
+DS41_ADMIT_FLOOR_RELIEF_MIB=0, DS41_ADMIT_RELIEF_AFTER_S=300,
+DS41_TRIM_WAIT_S=5,
 DS41_TRACE_MEM=0 (diagnostic).
 DS41_LAYER_TEST=1 allows the unit test to exercise the
 hook without PID 1; DS41_LAYER_NO_APP=1 skips importing vLLM in the unit test.
@@ -74,6 +82,10 @@ ADMIT_RETENTION_MAX_MIB = max(0.0, float(os.environ.get("DS41_ADMIT_RETENTION_MA
 ADMIT_RETENTION_RECOVER_MIB = max(1.0, float(os.environ.get("DS41_ADMIT_RETENTION_RECOVER_MIB", "32")))
 ADMIT_RETENTION_IDLE_S = max(1.0, float(os.environ.get("DS41_ADMIT_RETENTION_IDLE_S", "60")))
 RETENTION_ENABLED = ADMIT_RETENTION_ALPHA > 0.0 and ADMIT_RETENTION_MAX_MIB > 0.0
+ADMIT_BACKFILL = os.environ.get("DS41_ADMIT_BACKFILL", "0") not in ("0", "false", "no", "")
+ADMIT_FLOOR_RELIEF_MIB = max(0.0, float(os.environ.get("DS41_ADMIT_FLOOR_RELIEF_MIB", "0")))
+ADMIT_RELIEF_AFTER_S = max(0.0, float(os.environ.get("DS41_ADMIT_RELIEF_AFTER_S", "300")))
+RELIEF_ENABLED = ADMIT_FLOOR_RELIEF_MIB > 0.0
 
 TEST = os.environ.get("DS41_LAYER_TEST") == "1"
 OWNER_PID = os.environ.get("DS41_LAYER_PID", "1")
@@ -85,6 +97,8 @@ _admitting_inflight_count = 0
 _admit_waiters = deque()
 _admit_wait_count = 0
 _admit_timeout_count = 0
+_admit_backfill_count = 0
+_admit_relief_count = 0
 _admit_completed_count = 0
 _admit_longest_wait_ms = 0.0
 _trim_wait_count = 0
@@ -152,6 +166,16 @@ def _request_content_length(scope) -> int | None:
     return None
 
 
+class _AdmitWaiter:
+    """One queued request: its reserve, and when it joined the FIFO."""
+
+    __slots__ = ("reserve_mib", "enqueued")
+
+    def __init__(self, reserve_mib: float):
+        self.reserve_mib = reserve_mib
+        self.enqueued = time.monotonic()
+
+
 def _request_reserve_mib(scope) -> float:
     """Reserved headroom for one request, proportional to its body size.
 
@@ -165,46 +189,88 @@ def _request_reserve_mib(scope) -> float:
 
 
 async def _acquire_admit_slot(reserve_mib: float) -> float:
-    """Wait (FIFO) for floor plus in-flight reservations, then register the slot.
+    """Wait for floor plus active/retained reservations, then register the slot.
 
     Returns ``(admitted, held_seconds)``. A deadline miss is a real refusal: no
     reservation is added and the caller must not pass the request to the app.
     An unreadable /proc/meminfo still fails open (immediate admission).
+
+    With backfill enabled, the oldest waiter whose own reserve fits is chosen;
+    a non-fitting head no longer blocks smaller requests behind it. After an
+    aged head has waited ``ADMIT_RELIEF_AFTER_S`` with nothing active, it gets
+    priority at the reduced relief floor if it fits there. Normal decisions
+    always use the unrelieved floor.
     """
     global _admitting_inflight_mib, _admitting_inflight_count
     global _admit_wait_count, _admit_timeout_count, _admit_longest_wait_ms
-    token = object()
-    _admit_waiters.append(token)
+    global _admit_backfill_count, _admit_relief_count
+    me = _AdmitWaiter(reserve_mib)
+    _admit_waiters.append(me)
     t0 = time.monotonic()
     waited = False
     try:
         while True:
             avail = _avail_mib()
-            at_head = bool(_admit_waiters) and _admit_waiters[0] is token
-            if avail < 0 or (
-                at_head
-                and avail
-                >= ADMIT_FLOOR_MIB + _admitting_inflight_mib + _retention_mib + reserve_mib
-            ):
+            now = time.monotonic()
+            chosen = None
+            chosen_relief = False
+            chosen_backfill = False
+            base = ADMIT_FLOOR_MIB + _admitting_inflight_mib + _retention_mib
+            if avail >= 0.0:
+                # Aged head first: with nothing active, let a long-waiting head
+                # use the narrow floor relief before younger normal-fit waiters.
+                if RELIEF_ENABLED and _admitting_inflight_count == 0 and _admit_waiters:
+                    head = _admit_waiters[0]
+                    if now - head.enqueued >= ADMIT_RELIEF_AFTER_S:
+                        relief_base = max(0.0, base - ADMIT_FLOOR_RELIEF_MIB)
+                        if (
+                            avail >= relief_base + head.reserve_mib
+                            and avail < base + head.reserve_mib
+                        ):
+                            chosen = head
+                            chosen_relief = True
+                if chosen is None:
+                    if ADMIT_BACKFILL:
+                        for candidate in _admit_waiters:
+                            if avail >= base + candidate.reserve_mib:
+                                chosen = candidate
+                                chosen_backfill = chosen is not me or (
+                                    bool(_admit_waiters) and _admit_waiters[0] is not chosen
+                                )
+                                break
+                    elif _admit_waiters:
+                        head = _admit_waiters[0]
+                        if avail >= base + head.reserve_mib:
+                            chosen = head
+            if avail < 0.0 or chosen is me:
                 held = time.monotonic() - t0
                 _admitting_inflight_mib += reserve_mib
                 _admitting_inflight_count += 1
+                if chosen_relief:
+                    _admit_relief_count += 1
+                elif chosen_backfill and ADMIT_BACKFILL:
+                    _admit_backfill_count += 1
                 if held >= 1.0:
+                    mode = "relief" if chosen_relief else (
+                        "backfill" if chosen_backfill and ADMIT_BACKFILL else "fifo"
+                    )
                     _log_throttled(
                         f"held a request {held * 1000:.0f} ms "
                         f"(avail {avail:.0f} MiB, floor {ADMIT_FLOOR_MIB:.0f}, "
                         f"inflight_reserve {_admitting_inflight_mib:.0f} MiB, "
-                        f"retention {_retention_mib:.0f} MiB)"
+                        f"retention {_retention_mib:.0f} MiB, "
+                        f"reserve {reserve_mib:.0f} MiB, mode {mode})"
                     )
                 return True, held
-            held = time.monotonic() - t0
+            held = now - t0
             if held >= ADMIT_MAX_WAIT_S:
                 _admit_timeout_count += 1
                 _log_throttled(
                     f"admission timed out after {held * 1000:.0f} ms "
                     f"(avail {avail:.0f} MiB, floor {ADMIT_FLOOR_MIB:.0f}, "
                     f"inflight_reserve {_admitting_inflight_mib:.0f} MiB, "
-                    f"retention {_retention_mib:.0f} MiB)"
+                    f"retention {_retention_mib:.0f} MiB, "
+                    f"reserve {reserve_mib:.0f} MiB)"
                 )
                 return False, held
             waited = True
@@ -213,7 +279,7 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
             await asyncio.sleep(ADMIT_POLL_S)
     finally:
         try:
-            _admit_waiters.remove(token)
+            _admit_waiters.remove(me)
         except ValueError:
             pass
         if waited:
@@ -396,6 +462,11 @@ def admission_snapshot() -> dict:
         "retention_charged_mib": round(ret_charged, 2),
         "retention_retired_mib": round(ret_retired, 2),
         "retention_evicted_mib": round(ret_evicted, 2),
+        "backfill_enabled": ADMIT_BACKFILL,
+        "relief_mib": ADMIT_FLOOR_RELIEF_MIB,
+        "relief_after_s": ADMIT_RELIEF_AFTER_S,
+        "backfill_admits": _admit_backfill_count,
+        "relief_admits": _admit_relief_count,
         "max_wait_s": ADMIT_MAX_WAIT_S,
         "poll_ms": ADMIT_POLL_S * 1000.0,
         "inflight_reserve_mib": round(_admitting_inflight_mib, 2),
@@ -540,6 +611,8 @@ def install_admission(app):
         f"MiB/MiB max {ADMIT_RESERVE_MAX_MIB:.0f} MiB; fifo queue, timeout 503, "
         f"state {ADMISSION_STATE_PATH}, wait trim {TRIM_WAIT_S:.0f}s, "
         f"retention alpha {ADMIT_RETENTION_ALPHA:.2f} max {ADMIT_RETENTION_MAX_MIB:.0f} MiB, "
+        f"backfill {'on' if ADMIT_BACKFILL else 'off'} "
+        f"relief {ADMIT_FLOOR_RELIEF_MIB:.0f} MiB/{ADMIT_RELIEF_AFTER_S:.0f}s, "
         f"pid {os.getpid()})"
     )
     return out
@@ -762,7 +835,8 @@ def _pid1_is_worker() -> bool:
     On the head PID 1 is `vllm serve` (API server, must stay tilelang-free).
     On worker nodes the Worker_TP process itself is container PID 1, so the old
     non-PID1 condition skipped it.  An earlier run showed ranks 1 and 2 had
-    zero guard lines; installing directly when PID 1 is Worker_TP covers them.
+    zero guard lines;
+    installing directly when PID 1 is Worker_TP covers them.
     """
     try:
         with open("/proc/1/cmdline", "rb") as fh:

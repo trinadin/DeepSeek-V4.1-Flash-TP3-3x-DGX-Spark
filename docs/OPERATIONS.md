@@ -177,8 +177,10 @@ warn line is logged only and never replaces the kill. The API server log
 - `[ds41layer] trim armed ...` once at startup, with idle/force settings;
 - `[ds41layer] trim: forced after ... returned ... MiB in ... ms` and
   `[ds41layer] trim: idle ...` when a trim returns above its log threshold;
-- `[ds41layer] held a request ... ms` when admission pauses a request
-  (throttled to one line per 5 s).
+- `[ds41layer] held a request ... ms` when admission pauses a request,
+  including its own reserve and the admission mode (`fifo`, `backfill` or
+  `relief`); throttled to one line per 5 s. `GET /v1/admission` also exposes
+  `backfill_admits` and `relief_admits`.
 
 The head valve logs its drops to the user journal and its own log; a drop line
 records true headroom before/after and the recovered MiB. Normal operation is

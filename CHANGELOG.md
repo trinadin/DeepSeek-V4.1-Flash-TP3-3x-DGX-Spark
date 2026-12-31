@@ -4,6 +4,29 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.20.0 — work-conserving admission with aged-head relief)** —
+  only the in-container memory layer, its config switches and tests change;
+  source `c39c4777…`, image `spark-ds41f:exp-v116-r1`, floor 1400, retention
+  α0.10/Qmax32, body reserve 80/MiB cap1024, KV, batch, graph, trim and host
+  settings are unchanged. With backfill enabled, the oldest waiter whose own
+  reservation fits `MemAvailable >= 1400 + active + Q` is admitted; a
+  non-fitting head no longer blocks smaller waiters behind it. When nothing is
+  active and the head has waited at least 300 s, it gets priority relief at a
+  floor 100 MiB lower (1300 MiB) if it fits there; each aged head gets one
+  relief decision, and non-aged and ordinary decisions use 1400. Defaults
+  remain off (`DS41_ADMIT_BACKFILL=0`, relief0); this
+  recipe enables backfill and relief100 MiB/300 s. Full card **56/0**; c64
+  nine-rep mean about979 tok/s (median about999); card floor about1.79 GiB;
+  soak24/24 trough about1.89 GiB, zero timeouts; boot-cumulative longest hold
+  about185 s (no new waits during the soak);
+  low-baseline nine at2.43 GiB returned 9/9, zero timeouts, longest hold
+  about197 s, sampler minimum about1.54 GiB; wait_count rose by 3 at that
+  baseline (the Q32 concurrency cost also measured for v2.19.0); 13 MiB body
+  returned200. Backfill/relief counters stayed zero in the uniformly sized
+  tests; their paths are covered by the unit suite (41/41), while a controlled
+  mixed-size engine probe and a complete post-recovery nine-chat gate were not
+  run before release. The 24 h long-dwell/A-B observation remains open.
+
 - **2026-12 (v2.19.0 — bounded delayed retention reservation on the floor-1400 stack)** —
   only the in-container memory layer, its config switches and tests change;
   source `c39c4777…`, image `spark-ds41f:exp-v116-r1`, floor 1400, body reserve

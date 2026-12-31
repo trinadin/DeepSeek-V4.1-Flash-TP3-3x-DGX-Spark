@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.19.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.20.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -28,7 +28,47 @@ and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
 
-## What 2.19.0 changes
+## What 2.20.0 changes
+
+- **Work-conserving admission with aged-head relief; no engine, image, floor,
+  retention or KV change.** The queue no longer requires the head waiter to fit
+  before anything behind it is admitted. Backfill admits the oldest waiter
+  whose own reservation fits `MemAvailable >= 1400 + active reservations +
+  retained reserve`; a non-fitting head is skipped for smaller requests that
+  fit. To keep an old head from being starved indefinitely, when nothing is
+  active and the head has waited at least 300 s, it gets priority at a floor
+  100 MiB lower (1300 MiB, still about 276 MiB above the host's 1 GiB guard
+  line) if it fits there. Each aged head gets at most one relief decision at
+  the reduced floor; non-aged and ordinary decisions still use 1400. Backfill
+  defaults off and relief
+  defaults to 0 MiB; this recipe enables backfill and relief 100 MiB/300 s.
+  No source, image, KV, batch, graph, trim or host change.
+- **Why:** under sustained low free memory, strict head-of-line FIFO let one
+  large request whose reservation did not fit block smaller requests that did.
+  With nothing admitted, the engine could sit idle while waiters accumulated,
+  and a wait eventually reached the 1800 s limit. Backfill keeps smaller work
+  flowing while the large head waits; aged relief bounds an idle head's wait
+  when it fits at the narrow lower floor.
+- **Validation:** full card **56/0**; c1..64 = 65 / 224 / 412 / 529 / 642 /
+  820 / 979 tok/s, c64 nine-rep mean about 979 tok/s (median about 999);
+  prefill about 7.7K–8.3K tok/s and 1M decode about 80 tok/s after about
+  159 s; card `MemAvailable` floor about 1.79 GiB. Six-wave soak 24/24,
+  trough about 1.89 GiB, zero timeouts; the boot-cumulative longest admission
+  hold was about 185 s (the soak itself added no waits); the retention ledger
+  stayed at or below 32 MiB with charged = retained +
+  retired + evicted; the backfill/relief counters stayed zero in these
+  uniformly sized tests, where ordinary admission handled every fit. The
+  post-soak low-baseline test at about 2.43 GiB returned nine 410K-token
+  chats 9/9 with zero timeouts, longest hold about 197 s (within the
+  pre-registered 300 s limit) and sampler minimum about 1.54 GiB; engine
+  `wait_count` rose by 3 rather than 2 when only six large charges fit
+  concurrently, the same bounded concurrency cost measured for v2.19.0. A
+  13 MiB-body request returned 200. The new backfill and aged-relief paths
+  are covered by the unit suite; a controlled mixed-size engine probe and a
+  complete post-recovery nine-chat gate were not run before this release.
+  The 24 h long-dwell/A-B observation remains open.
+
+## What 2.19.0 changed
 
 - **Bounded delayed retention reservation; no engine, image, floor or KV
   change.** The body-based reservation stays as before while a request is in
@@ -306,19 +346,19 @@ generated tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 65 | 65 |
-| 4 | 225 | 56 |
-| 8 | 411 | 51 |
+| 4 | 224 | 56 |
+| 8 | 412 | 52 |
 | 12 | 529 | 44 |
-| 16 | 649 | 41 |
-| 32 | 791 | 25 |
-| 64 | 975 | 15 |
+| 16 | 642 | 40 |
+| 32 | 820 | 26 |
+| 64 | 979 | 15 |
 
-The c64 aggregate is the mean of nine repetitions (median about 1,008 tok/s);
+The c64 aggregate is the mean of nine repetitions (median about 999 tok/s);
 the other cells are three-rep means.
 
-Cold prefill is about **8.5K tok/s at 64K** and **8.0K tok/s at 940K**. A single
+Cold prefill is about **8.3K tok/s at 64K** and **7.8K tok/s at 940K**. A single
 1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
-about **75 tok/s** after a first token at about **157 s**. These numbers vary
+about **80 tok/s** after a first token at about **159 s**. These numbers vary
 with run; the v2.4.0 acceptance point is recorded in the changelog.
 
 ## What is in the profile
@@ -335,7 +375,7 @@ with run; the v2.4.0 acceptance point is recorded in the changelog.
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
 | CUDA graph | capture sizes through 96 rows (`[1,2,3,4,6,8,12,16,24,32,48,64,96]`) |
 | memguard | 2 GiB startup / 1 GiB steady, 2 GiB warning line; sampling 30 s |
-| in-container layer | admission floor 1400 MiB + retention reserve (10%, cap 32 MiB); trim forced every 60 s, ceiling 64 |
+| in-container layer | admission floor 1400 MiB + retention reserve (10%, cap 32 MiB) + work-conserving backfill / aged-head relief (100 MiB after 300 s); trim forced every 60 s, ceiling 64 |
 | page-cache valve | head user unit, 1400 MiB true-headroom floor |
 | container / port | `ds41-flash-tp3` / 8600 |
 
@@ -351,19 +391,26 @@ container:
 
 - A generation request joins a FIFO queue and waits until **MemAvailable ≥
   1400 MiB + the active reservations of every request in flight, including the
-  arriving request's own, + the retention ledger**. The active reservation is
-  **80 MiB per MiB** of request body (config; library default 256), capped at
-  1024 MiB; a missing Content-Length takes the conservative maximum. When a
-  response ends, 10% of that reservation (capped at 32 MiB total) stays in a
-  FIFO retention ledger; it is returned oldest-first on trim-credited recovery
-  (at least 32 MiB of attributed rise) or sustained idle recovery, or rolled
-  off at the cap. A wait that reaches
-  its limit returns JSON **503 `admission_timeout`** with
-  `Retry-After: 5` and takes no reservation. When admission has to wait, it
-  also calls `malloc_trim(0)` immediately (at most once per 5 s) instead of
-  waiting for the background trim cadence.
+  arriving request's own, + the retention ledger**, except that with backfill
+  enabled the oldest waiter whose own reservation fits is admitted rather than
+  requiring the head to fit. An aged head (at least 300 s with nothing active)
+  gets priority at a 1300 MiB floor (100 MiB relief) when it fits there but not
+  at the normal floor; each aged head gets one relief decision, and non-aged
+  and ordinary decisions still use 1400. The active
+  reservation is **80 MiB per MiB** of request body (config; library default
+  256), capped at 1024 MiB; a missing Content-Length takes the conservative
+  maximum. When a response ends, 10% of that reservation (capped at 32 MiB
+  total) stays in a FIFO retention ledger; it is returned oldest-first on
+  trim-credited recovery (at least 32 MiB of attributed rise) or sustained idle
+  recovery, or rolled off at the cap. A wait that reaches its limit returns
+  JSON **503 `admission_timeout`** with `Retry-After: 5` and takes no
+  reservation. When admission has to wait, it also calls `malloc_trim(0)`
+  immediately (at most once per 5 s) instead of waiting for the background
+  trim cadence.
 - **GET `/v1/admission`** reports the live floor, in-flight reserve, waiter
-  count and wait/timeout counters without entering the queue.
+  count, wait/timeout counters, the retention ledger and the scheduler fields
+  (`backfill_enabled`, `relief_mib`, `relief_after_s`, `backfill_admits`,
+  `relief_admits`) without entering the queue.
 - `DS41_TRIM=1` returns freed heap pages while the engine is idle or at most
   every 60 s with ≤64 requests running.
 - `/health`, `/metrics` and the model list are never held. Both protections
@@ -457,31 +504,33 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 ## Validation
 
 - Full 64-sequence card: **56/0**, including the card memory floor gate at
-  the 1200 MiB bar (measured floor about 1.66 GiB); all quality, protocol,
-  NaN, fingerprint, memory, identity, layer and concurrency gates pass. One
-  earlier card run of the same candidate missed the c32/c64 speed floors; the
-  repeat passed all checks.
+  the 1200 MiB bar (measured floor about 1.79 GiB); all quality, protocol,
+  NaN, fingerprint, memory, identity, layer and concurrency gates pass.
 - V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
   and the 8-prompt greedy fingerprint all pass; quality is unchanged.
 - Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
   16/16 needles found.
-- A single 1M-context request: about 75 tok/s decode after a first token at
-  about 157 s. The six-wave 512-token soak returned 24/24 with zero timeouts
-  (trough about 1.94 GiB, settled about 2.78 GiB, longest admission hold
-  about 184 s); the retention ledger never exceeded its 32 MiB cap and its
+- A single 1M-context request: about 80 tok/s decode after a first token at
+  about 159 s. The six-wave 512-token soak returned 24/24 with zero timeouts
+  (trough about 1.89 GiB, settled about 2.67 GiB; the boot-cumulative longest
+  admission hold was about 185 s, with no new waits during the soak); the
+  retention ledger never exceeded its 32 MiB cap and its
   charged/retired/evicted counters were conserved. A post-soak low-baseline
-  test at 2.43 GiB with the 32 MiB reserve active returned nine 410K-token
-  chats 9/9 with zero timeouts and longest hold about 194 s; the engine
-  wait_count rose by 3 rather than 2 because six rather than seven large
-  charges fit concurrently at that lower baseline, and TTFT was no worse than
-  the previous release. A 13 MiB-body request returned 200; the 2 s
-  memory-sampler minimum was about 1.44 GiB. No memguard kill. The 24 h
+  test at about 2.43 GiB with the 32 MiB reserve active returned nine
+  410K-token chats 9/9 with zero timeouts and longest hold about 197 s (within
+  the 300 s limit); the engine wait_count rose by 3 rather than 2 when six
+  rather than seven large charges fit concurrently at that baseline. A
+  13 MiB-body request returned 200; the 2 s memory-sampler minimum was about
+  1.54 GiB. No memguard kill. The backfill/aged-relief counters stayed zero
+  in these uniformly sized tests; their paths are covered by unit tests, and
+  a controlled mixed-size engine probe has not yet been run. The 24 h
   long-dwell/A-B observation remains open; no complete post-recovery nine-chat
-  gate was run on v2.19.0.
-- The memory layer unit tests: **33 pass** (all prior queue/trim tests plus
-  retention transfer, threshold accounting, FIFO partial cap, trim/idle
-  recovery, frozen in-flight behavior, snapshot and conservation; the default
-  alpha=0 path preserves the previous behavior).
+  gate was run on v2.20.0.
+- The memory layer unit tests: **41 pass** (20 prior queue/trim tests, 13
+  retention tests and 8 scheduler tests for backfill order, default
+  head-of-line blocking, FIFO among fitting waiters, aged relief only when
+  idle, relief priority and repetition, and live snapshot fields; default-off
+  paths preserve the previous behavior).
 
 The full gate lists and methods are in [`docs/VALIDATION.md`](docs/VALIDATION.md)
 and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).

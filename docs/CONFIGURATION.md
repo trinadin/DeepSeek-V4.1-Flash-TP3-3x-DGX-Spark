@@ -87,7 +87,7 @@ fields listed below.
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_ADMIT_RETENTION_ALPHA=0.1`, `DS41_ADMIT_RETENTION_MAX_MIB=32`, `DS41_ADMIT_RETENTION_RECOVER_MIB=32`, `DS41_ADMIT_RETENTION_IDLE_S=60`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_ADMIT_RETENTION_ALPHA=0.1`, `DS41_ADMIT_RETENTION_MAX_MIB=32`, `DS41_ADMIT_RETENTION_RECOVER_MIB=32`, `DS41_ADMIT_RETENTION_IDLE_S=60`, `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=100`, `DS41_ADMIT_RELIEF_AFTER_S=300`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -162,16 +162,28 @@ standard Spark.
 The arm sets the layer switches explicitly. The layer code's built-in defaults are 1,500 MiB / 180 s; the arm overrides them to 1,400 MiB / 1,800 s (trim 60 s / ceiling 64). The reservation default is 256 MiB per MiB of request body (capped at 1024 MiB); this arm sets `DS41_ADMIT_RESERVE_PER_MIB=80`. In short:
 
 - `DS41_ADMIT=1`, floor `1400 MiB`, max wait 1800 s, poll 250 ms. A request
-  joins a FIFO queue and is admitted only when `MemAvailable ≥ floor +
-  every in-flight reservation + the arriving request's own`. Each admitted chat request reserves
-  `80 MiB × Content-Length MiB`, capped at 1024 MiB; a missing Content-Length
-  takes the maximum. When the response ends the active reservation is replaced
-  by the retention charge (`alpha=0` releases it immediately). On
-  wait-limit expiry the middleware returns JSON 503 `admission_timeout` with
-  `Retry-After: 5` and adds no reservation. The hold uses `asyncio.sleep` in
-  the event loop; `/health`, `/metrics` and the model list are never held.
-  `GET /v1/admission` reports the current queue and cumulative wait/timeout
-  counters plus the retention fields.
+  joins a FIFO queue and is admitted when `MemAvailable ≥ floor + every
+  in-flight reservation + the retention ledger + the arriving request's own`.
+  Each admitted chat request reserves `80 MiB × Content-Length MiB`, capped at
+  1024 MiB; a missing Content-Length takes the maximum. When the response ends
+  the active reservation is replaced by the retention charge (`alpha=0`
+  releases it immediately). On wait-limit expiry the middleware returns JSON
+  503 `admission_timeout` with `Retry-After: 5` and adds no reservation. The
+  hold uses `asyncio.sleep` in the event loop; `/health`, `/metrics` and the
+  model list are never held. `GET /v1/admission` reports the current queue,
+  cumulative wait/timeout counters, retention fields and scheduler fields
+  (`backfill_enabled`, `relief_mib`, `relief_after_s`, `backfill_admits`,
+  `relief_admits`).
+- `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=100`,
+  `DS41_ADMIT_RELIEF_AFTER_S=300`: the layer admits the oldest waiter whose
+  own reservation fits the floor, active reservations and retention ledger,
+  so a large non-fitting head no longer blocks smaller waiters behind it. When
+  nothing is active and the head has waited at least 300 s, it receives one
+  priority relief decision at a floor reduced by 100 MiB (1300 MiB) if it fits
+  there but not at the normal floor; each aged head gets one relief decision,
+  and non-aged and ordinary decisions still use 1400. Both
+  switches default off (`BACKFILL=0`, relief0), leaving the strict FIFO path
+  available.
 - `DS41_ADMIT_RETENTION_ALPHA=0.1`, `..._MAX_MIB=32`, `..._RECOVER_MIB=32`,
   `..._IDLE_S=60`: when an admitted response ends, `alpha` of its body
   reservation (10%, so a 410K-token chat with a ~1.9 MiB body leaves about

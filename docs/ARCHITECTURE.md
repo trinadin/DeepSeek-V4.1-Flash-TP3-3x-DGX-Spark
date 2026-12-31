@@ -57,17 +57,22 @@ parts that define this serving posture:
   an early warning line where the old guard used to kill.
 - **Memory layer** — `layer/` is a `.pth`-loaded site hook in PID 1 of each
   container: admission on the API server, trim also in the worker containers'
-  PID 1. It restores the front-door admission (floor 1,400 MiB, FIFO waits),
-  adds an in-flight reservation (80 MiB per MiB of request body in this
-  recipe; capped at 1024 MiB), and on completion moves 10% of that reservation
-  into a FIFO retention ledger capped at 32 MiB; admission counts floor,
-  active reservations, the retained ledger and the arriving request. The
-  ledger is returned oldest-first on recovery with at least 32 MiB of
-  trim-attributed rise or sustained idle recovery, or rolled at its cap. It returns a JSON 503 with Retry-After 5 when the
-  wait limit expires, and runs the API-server `malloc_trim` (idle 30 s, forced
-  every 60 s while at most 64 requests run, plus an immediate attempt when
-  admission has a waiter, throttled to 5 s). `GET /v1/admission` exposes its
-  counters and retention fields. It
+  PID 1. It restores the front-door admission (floor 1,400 MiB, waiter
+  queue), adds an in-flight reservation (80 MiB per MiB of request body in
+  this recipe; capped at 1024 MiB), and on completion moves 10% of that
+  reservation into a FIFO retention ledger capped at 32 MiB; admission counts
+  floor, active reservations, the retained ledger and the arriving request.
+  The ledger is returned oldest-first on recovery with at least 32 MiB of
+  trim-attributed rise or sustained idle recovery, or rolled at its cap. With
+  backfill enabled, the oldest waiter whose own reservation fits is admitted
+  even if the queue head does not fit; an idle head aged 300 s gets one
+  priority relief decision at a 1,300 MiB floor if it fits there; each aged head
+gets one relief decision. It returns a
+  JSON 503 with Retry-After 5 when the wait limit expires, and runs the
+  API-server `malloc_trim` (idle 30 s, forced every 60 s while at most 64
+  requests run, plus an immediate attempt when admission has a waiter,
+  throttled to 5 s). `GET /v1/admission` exposes its counters, retention
+  fields and scheduler fields. It
   adds no source patch, no engine change and no host change; it is fail-open.
 - **Page-cache valve** — the 1.x head user unit (`tools/mem-floor-valve.sh`,
   `tools/vm-drop-caches`) drops clean file cache when true headroom falls
@@ -105,9 +110,12 @@ The memory controls form a ladder, from early action to the kill line:
    warning only; it does not kill.
 3. **Admission + retention** — MemAvailable below 1,400 MiB or below the floor
    plus all in-flight reservations (including the arriving request's own) and
-   the bounded retention ledger: hold a new generation request in the FIFO
-   queue; at the 1800 s cap it answers JSON 503 `admission_timeout` with
-   `Retry-After: 5`. It never holds `/health` or `/metrics`.
+   the bounded retention ledger: queue a new generation request. The oldest
+   fitting waiter is admitted (backfill), so a large non-fitting head does not
+   idle the engine; an idle head aged 300 s gets a 100 MiB floor relief when
+   it fits at 1,300 MiB. At the 1800 s cap a waiter answers JSON 503
+   `admission_timeout` with `Retry-After: 5`. It never holds `/health` or
+   `/metrics`.
 4. **Trim** — during quiet or low-traffic spells, return glibc-freed pages to
    the kernel; six forced trims returned about half a gigabyte in total in the
    memory-layer validation.
