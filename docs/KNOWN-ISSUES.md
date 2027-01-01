@@ -38,11 +38,11 @@
   entries and four valve drops were logged; true headroom reached about
   0.7 GiB. The trim returned about 570 MiB over six forced trims; the valve
   recovered about 1.3 GiB. In post-release mixed-size traffic over >24 hours,
-  backfill admitted 256 requests with zero timeouts while aged relief did not
-  fire; one warning episode occurred and recovered without a kill. The layer
-  is fail-open; a broken hook or missing metric does not stop service. The
-  idle aged-relief branch remains unit-tested rather than live-exercised, and
-  the underlying memory drift is not reclaimed.
+  backfill admitted 341 requests and aged relief admitted one, with zero
+  timeouts; one warning episode occurred and recovered without a kill. The
+  layer is fail-open; a broken hook or missing metric does not stop service.
+  Both new admission paths have been live-exercised; the underlying memory
+  drift is not reclaimed.
 - **Page-cache valve is host-side and needs a helper.** It is a user unit on
   the node that runs the API server, with lingering enabled; it is not stopped
   by `cluster stop`. It needs `sudo -n /usr/local/sbin/vm-drop-caches`; a

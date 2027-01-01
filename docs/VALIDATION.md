@@ -1,5 +1,38 @@
 # Validation
 
+## 2.20.2 — live aged-relief evidence (same v119 runtime)
+
+No layer, config, image, floor, retention or KV change from v2.20.0/v2.20.1.
+Shortly after the v2.20.1 observation, while mixed-size load continued, the
+live engine exercised the idle aged-head relief branch for the first time.
+
+**Counters.** `/v1/admission` reported `backfill_admits=341`,
+`relief_admits=1`, `wait_count=536`, `timeout_count=0`, and
+`longest_wait_ms=1,142,921` (about 19 minutes, under the 1800 s limit).
+Container state remained running with restarts0 and `OOMKilled` false; the
+guard was UP and health 200. The boot log then contained 280 held-request
+lines: **81 backfill**, **198 fifo**, **1 relief**, and zero timeout lines.
+
+**Relief event.** The log recorded:
+
+`held a request 475419 ms (avail 2382 MiB, floor 1400, inflight_reserve 1024 MiB, retention 32 MiB, reserve 1024 MiB, mode relief)`
+
+The request had a 1024 MiB reserve and waited 475.4 s (about 7.9 minutes).
+With nothing else active, the normal threshold for it was
+1400 + 32 + 1024 = 2456 MiB and the 100 MiB relief threshold was
+1300 + 32 + 1024 = 2356 MiB. At `avail 2382 MiB` it fitted between the two,
+so it was admitted at the relief floor; the logged `inflight_reserve` of
+1024 MiB after admission is the request's own charge, confirming no other
+request was active. The next decision returns to the 1400 MiB floor. This is
+the intended idle aged-head behaviour.
+
+**Status.** Both new admission paths are now live-validated: backfill over
+hundreds of admissions and aged relief once. The separately prepared
+controlled probe was not flown; natural load supplied both engine
+observations. The 24-hour organic dwell is complete. The v118-v119 A/B drift
+comparison, recovery drill and a complete post-recovery nine-chat gate remain
+open.
+
 ## 2.20.1 — post-release validation update (same v119 runtime)
 
 No layer, config, image, floor, retention or KV change from v2.20.0; this
@@ -33,11 +66,11 @@ evidence for the work-conserving path. The retention ledger stayed at or
 below its 32 MiB cap; at the observation charged 35301.2 MiB equalled current
 32.0 + retired 8554.8 + evicted 26714.4 MiB.
 
-**Status.** Backfill is live-validated. Aged relief did not fire
-(`relief_admits=0`) and remains unit-tested only; an engine-level idle-head
-probe is still wanted. The 24-hour organic dwell is complete. The v118-v119
-A/B drift comparison, recovery drill and a complete post-recovery nine-chat
-gate remain open.
+**Status at this observation.** Backfill is live-validated. Aged relief had
+not yet fired (`relief_admits=0`); the subsequent v2.20.2 observation records
+its first live admission. The 24-hour organic dwell is complete. The
+v118-v119 A/B drift comparison, recovery drill and a complete post-recovery
+nine-chat gate remain open.
 
 ## 2.20.0 — work-conserving admission with aged-head relief
 

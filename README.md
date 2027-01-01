@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.20.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.20.2.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,29 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.20.2 changes
+
+- **Evidence update only; no runtime, config, layer, image or KV change.**
+  Supersedes the v2.20.1 statement that aged relief had not fired: in
+  continuing post-release mixed-size traffic, the live engine exercised the
+  idle aged-head relief path once.
+  - `/v1/admission` reported `backfill_admits=341`, `relief_admits=1`,
+    `wait_count=536`, `timeout_count=0`, `longest_wait_ms=1,142,921` (about
+    19 minutes, under the 30-minute timeout). The container remained running
+    with zero restarts/OOM, and the guard stayed healthy.
+  - The layer logged one `mode relief` admission: a 1024 MiB-reserve head
+    held **475.4 s** (about 7.9 minutes) at `avail 2382 MiB`, `floor 1400`,
+    `retention 32 MiB`. With nothing else active, 2382 MiB lay between the
+    relief threshold (1300 + 32 + 1024 = 2356 MiB) and the normal threshold
+    (1400 + 32 + 1024 = 2456 MiB), so the request was admitted at the
+    100 MiB relief floor as intended. A subsequent decision returns to the
+    1400 MiB floor.
+  - Both new admission paths are therefore live-validated: backfill over
+    hundreds of admissions, and aged relief once. The separately prepared
+    controlled mixed-size probe was not flown; natural load supplied the
+    engine evidence. The recovery drill, a complete post-recovery nine-chat
+    gate and the v118-v119 A/B drift comparison remain open.
 
 ## What 2.20.1 changes
 
@@ -43,13 +66,12 @@ vendor default.
     timeouts. The longest admission hold was about **19 minutes** (within the
     30-minute limit) while other requests remained active; the retention
     ledger stayed bounded at 32 MiB and its counters remained conserved.
-  - **Aged relief did not fire** (`relief_admits=0`). It is eligible only for
-    an idle head aged 300 s; the long waits occurred while other work was
-    active. The idle-relief branch remains unit-tested but not yet
-    engine-proven.
+  - At the time of this v2.20.1 observation, **aged relief had not yet
+    fired** (`relief_admits=0`); the long waits up to then occurred while
+    other work was active. v2.20.2 records its subsequent live admission.
   - The **24-hour organic dwell is complete**. The v118-v119 A/B drift
     comparison, an engine-level idle-relief probe, the recovery drill and a
-    complete post-recovery nine-chat gate remain open.
+    complete post-recovery nine-chat gate remained open at v2.20.1.
 
 ## What 2.20.0 changes
 
@@ -90,7 +112,7 @@ vendor default.
   are covered by the unit suite; at the v2.20.0 release a controlled
   mixed-size engine probe and a complete post-recovery nine-chat gate had not
   been run, and the 24-hour observation was still open. Post-release results
-  are summarized in What 2.20.1 above.
+  are summarized in What 2.20.2 above.
 
 ## What 2.19.0 changed
 
@@ -547,12 +569,14 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
   13 MiB-body request returned 200; the 2 s memory-sampler minimum was about
   1.54 GiB. No memguard kill. The backfill/aged-relief counters stayed zero
   in these uniformly sized tests. In post-release mixed-size traffic, backfill
-  admitted 256 requests with zero timeouts while aged relief stayed at zero;
-  the stack then ran over 24 hours without a guard kill or restart, surviving
-  one warning episode at about 1.58 GiB. Backfill's live path is thus proven;
-  the live aged-relief branch, an engine-level idle-head probe, the recovery
-  drill and a complete post-recovery nine-chat gate remain open. The 24-hour
-  organic dwell is complete; a v118-v119 A/B drift comparison is not.
+  admitted 341 requests and aged relief admitted one (a 1024 MiB-reserve head
+  held 475.4 s, admitted at 2382 MiB between the relief and normal
+  thresholds), with zero timeouts; the stack then ran over 24 hours without a
+  guard kill or restart, surviving one warning episode at about 1.58 GiB.
+  Both new admission paths are thus live-validated. The separately prepared
+  controlled probe was not flown; the recovery drill, a complete post-recovery
+  nine-chat gate and a v118-v119 A/B drift comparison remain open. The
+  24-hour organic dwell is complete.
 - The memory layer unit tests: **41 pass** (20 prior queue/trim tests, 13
   retention tests and 8 scheduler tests for backfill order, default
   head-of-line blocking, FIFO among fitting waiters, aged relief only when

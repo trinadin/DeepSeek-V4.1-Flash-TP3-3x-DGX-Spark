@@ -4,6 +4,21 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.20.2 — live aged-relief evidence; same v119 runtime)** —
+  evidence/documentation update only; no layer, config, image or KV change
+  from v2.20.1. Supersedes v2.20.1's statement that aged relief had not fired:
+  in continuing post-release mixed-size traffic `/v1/admission` reached
+  `backfill_admits=341`, `relief_admits=1`, `wait_count=536`, `timeout_count=0`,
+  with `longest_wait_ms=1,142,921` (~19 min, under the 30-minute timeout) and
+  the container still running/restarts0/OOMfalse. The log records one
+  `mode relief` admission: reserve1024 MiB, held475.4 s, avail2382 MiB, floor
+  1400, retention32 MiB. With nothing else active, 2382 MiB sat between the
+  relief threshold2356 MiB and the normal threshold2456 MiB, so the request
+  was admitted at the 100 MiB relief floor as designed; the next decision
+  returns to1400. Both new paths are now live-validated (backfill341 admits,
+  relief1). The controlled probe was not flown; recovery drill, complete
+  post-recovery nine-chat gate and v118-v119 A/B comparison remain open.
+
 - **2026-12 (v2.20.1 — post-release validation update; same v119 runtime)** —
   no layer, config, image or KV change from v2.20.0. Records a 24-hour-plus
   organic observation of the deployed stack: 230/230 guard probes healthy,
