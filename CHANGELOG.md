@@ -4,6 +4,33 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2027-01 (v2.21.0 — aged-head relief usable with active work; no source/image/floor change)** —
+  relief depth `DS41_ADMIT_FLOOR_RELIEF_MIB` 100→185 MiB and
+  `DS41_ADMIT_RELIEF_ACTIVE=1`: an aged head may use relief while other
+  active reservations still fit `MemAvailable >= 1215 + active + 32 +
+  head_reserve`. The depth is clamped to `min(185, 100 + active +
+  head_reserve)` so the required level never falls below the previous
+  relief-100 minimum (1300+Q; 1332 MiB with Q32); tiny idle heads keep the old depth.
+  With Q=32 the full-relief floor+Q buffer is 1247 MiB (223 above the 1 GiB
+  kill line); with Q=0 it is 1215 MiB (191 above), which the historical
+  ~201.5 MiB drawdown would cross by about10 MiB — Q=0 is an open risk.
+  Optional `DS41_ADMIT_AGED_GATE` (default off) and `DS41_ADMIT_HEAD_GATE_S`
+  (1200 s) are implemented; the recipe leaves the gate off because mixed-load
+  simulation showed it shifted timeouts onto small/mid requests. Backfill,
+  retention α0.10/Q32, reserve80/cap1024, floor1400, source and image are
+  unchanged. **48/48** layer tests. Full functional card passed all
+  quality/protocol/NaN/fingerprint/coherence/long-context/memory/identity/
+  concurrency gates (55/56; only c16 mean missed at 0.902× from an outlier
+  rep; median 0.992×); speed recheck c16 0.995×, c64 0.974×, c32 0.919×
+  (reps760/666/756, all below0.97; median0.958×); every speed cell passed the0.97 floor on at least one of
+  two identical boots with no admission path active. Soak24/24 trough2051.3
+  MiB, zero waits/timeouts; low-baseline2493.0MiB 9/9, zero timeouts, longest
+  hold245 s, sampler minimum1558.9 MiB; 13MiB body200; relief liveness head
+  waited301.4 s at A2349.2 and admitted by relief (0→1), sampler minimum
+  2339.5 MiB; recovery boot passed; post-recovery nine9/9, wait_count
+  unchanged, longest0. Active-relief live counter remains0; 24-hour v2.21.0
+  dwell, A/B drift comparison and optional gate live use remain open.
+
 - **2026-12 (v2.20.2 — live aged-relief evidence; same v119 runtime)** —
   evidence/documentation update only; no layer, config, image or KV change
   from v2.20.1. Supersedes v2.20.1's statement that aged relief had not fired:

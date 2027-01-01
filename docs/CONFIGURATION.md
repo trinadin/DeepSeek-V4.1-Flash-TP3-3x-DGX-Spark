@@ -87,7 +87,7 @@ fields listed below.
 | `host.kernel.memory_saver_required` | false | the layer uses the 4 KiB path, not the 64 KiB memory saver |
 | `container.name` | `ds41-flash-tp3` | container name; matches the API examples and logs |
 | `container.mounts` | `cache` rw, `cache/layer` at `/opt/ds41-layer` ro, `cache/layer/ds41layer.pth` into site-packages ro | the reference's base `/cache` mount plus the memory layer and its `.pth` |
-| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_ADMIT_RETENTION_ALPHA=0.1`, `DS41_ADMIT_RETENTION_MAX_MIB=32`, `DS41_ADMIT_RETENTION_RECOVER_MIB=32`, `DS41_ADMIT_RETENTION_IDLE_S=60`, `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=100`, `DS41_ADMIT_RELIEF_AFTER_S=300`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
+| `environment` | `DS41_ADMIT=1`, `DS41_ADMIT_FLOOR_MIB=1400`, `DS41_ADMIT_RESERVE_PER_MIB=80`, `DS41_ADMIT_MAX_WAIT_S=1800`, `DS41_ADMIT_POLL_MS=250`, `DS41_ADMIT_RETENTION_ALPHA=0.1`, `DS41_ADMIT_RETENTION_MAX_MIB=32`, `DS41_ADMIT_RETENTION_RECOVER_MIB=32`, `DS41_ADMIT_RETENTION_IDLE_S=60`, `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=185`, `DS41_ADMIT_RELIEF_AFTER_S=300`, `DS41_ADMIT_RELIEF_ACTIVE=1`, `DS41_ADMIT_AGED_GATE=0`, `DS41_ADMIT_HEAD_GATE_S=1200`, `DS41_TRIM=1`, `DS41_TRIM_FORCE_S=60`, `DS41_TRIM_FORCE_MAX_RUNNING=64`, `DS41_TRIM_POLL_S=10`, `DS41_TRIM_IDLE_POLLS=3`, `DS41_COPY_SLICE=1` | memory-layer switches; see `layer/README.md` |
 | `deployment.ready_url` | `http://127.0.0.1:8600/v1/models` | readiness target used by the reference |
 | `serve_args` | see below | complete launch arguments |
 
@@ -173,17 +173,25 @@ The arm sets the layer switches explicitly. The layer code's built-in defaults a
   model list are never held. `GET /v1/admission` reports the current queue,
   cumulative wait/timeout counters, retention fields and scheduler fields
   (`backfill_enabled`, `relief_mib`, `relief_after_s`, `backfill_admits`,
-  `relief_admits`).
-- `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=100`,
-  `DS41_ADMIT_RELIEF_AFTER_S=300`: the layer admits the oldest waiter whose
-  own reservation fits the floor, active reservations and retention ledger,
-  so a large non-fitting head no longer blocks smaller waiters behind it. When
-  nothing is active and the head has waited at least 300 s, it receives one
-  priority relief decision at a floor reduced by 100 MiB (1300 MiB) if it fits
-  there but not at the normal floor; each aged head gets one relief decision,
-  and non-aged and ordinary decisions still use 1400. Both
-  switches default off (`BACKFILL=0`, relief0), leaving the strict FIFO path
-  available.
+  `relief_admits`, `relief_active_enabled`, `relief_active_admits`,
+  `aged_gate_enabled`, `head_gate_s`, `gate_blocks`, `head_wait_s`,
+  `head_reserve_mib`).
+- `DS41_ADMIT_BACKFILL=1`, `DS41_ADMIT_FLOOR_RELIEF_MIB=185`,
+  `DS41_ADMIT_RELIEF_AFTER_S=300`, `DS41_ADMIT_RELIEF_ACTIVE=1`: the layer
+  admits the oldest waiter whose own reservation fits the floor, active
+  reservations and retention ledger, so a large non-fitting head no longer
+  blocks smaller waiters behind it. An aged head (≥300 s) may use relief at a
+  floor reduced by up to 185 MiB (1215 MiB) while other active reservations
+  are present, as long as `MemAvailable >= 1215 + active + Q + head_reserve`.
+  The effective depth is clamped to `min(185, 100 + active + head_reserve)`,
+  so a tiny idle head keeps the old relief-100 minimum; each aged head gets
+  one relief decision and ordinary decisions use 1400. Backfill and relief
+  default off, leaving the strict FIFO path available.
+- Optional aged-head drain gate (`DS41_ADMIT_AGED_GATE=1`,
+  `DS41_ADMIT_HEAD_GATE_S=1200`): once the head is aged, not normal-fit and
+  relief-feasible after active work drains, younger backfills pause so active
+  work can drain; releases on normal fit, relief, timeout or when A falls
+  below relief feasibility. This recipe leaves it `0` (off).
 - `DS41_ADMIT_RETENTION_ALPHA=0.1`, `..._MAX_MIB=32`, `..._RECOVER_MIB=32`,
   `..._IDLE_S=60`: when an admitted response ends, `alpha` of its body
   reservation (10%, so a 410K-token chat with a ~1.9 MiB body leaves about

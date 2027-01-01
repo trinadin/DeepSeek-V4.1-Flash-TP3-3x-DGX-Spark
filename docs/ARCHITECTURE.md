@@ -65,9 +65,11 @@ parts that define this serving posture:
   The ledger is returned oldest-first on recovery with at least 32 MiB of
   trim-attributed rise or sustained idle recovery, or rolled at its cap. With
   backfill enabled, the oldest waiter whose own reservation fits is admitted
-  even if the queue head does not fit; an idle head aged 300 s gets one
-  priority relief decision at a 1,300 MiB floor if it fits there; each aged head
-gets one relief decision. It returns a
+  even if the queue head does not fit. An aged head (≥300 s) may use relief at
+  a floor reduced by up to 185 MiB (1215 MiB) while active reservations still
+  fit the same accounting; the depth is clamped so a tiny idle head keeps the
+  previous relief-100 minimum. Each aged head gets at most one relief decision;
+  an optional aged-head drain gate is implemented but off. It returns a
   JSON 503 with Retry-After 5 when the wait limit expires, and runs the
   API-server `malloc_trim` (idle 30 s, forced every 60 s while at most 64
   requests run, plus an immediate attempt when admission has a waiter,
@@ -112,8 +114,9 @@ The memory controls form a ladder, from early action to the kill line:
    plus all in-flight reservations (including the arriving request's own) and
    the bounded retention ledger: queue a new generation request. The oldest
    fitting waiter is admitted (backfill), so a large non-fitting head does not
-   idle the engine; an idle head aged 300 s gets a 100 MiB floor relief when
-   it fits at 1,300 MiB. At the 1800 s cap a waiter answers JSON 503
+   idle the engine. An aged head (≥300 s) may use relief at a 1,215 MiB floor
+   while active reservations fit the same accounting (depth up to 185 MiB,
+   clamped for small idle heads). At the 1800 s cap a waiter answers JSON 503
    `admission_timeout` with `Retry-After: 5`. It never holds `/health` or
    `/metrics`.
 4. **Trim** — during quiet or low-traffic spells, return glibc-freed pages to

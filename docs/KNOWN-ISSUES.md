@@ -23,8 +23,10 @@
   this layer. The reference's own release benchmark is for its default shape.
 - **Three nodes only.** The layer is the three-node triangle; other reference
   shapes are not covered by this recipe's validation.
-- **The available memory figure is not a promise.** In a post-release
-  >24-hour run the lowest guard sample was about 1.58 GiB, below the 2 GiB
+- **The available memory figure is not a promise.** In the v2.21.0 liveness
+  test the sampler minimum was 2339.5 MiB for a 1024 MiB-reserve head admitted
+  at A2349.2 MiB; the intended full-relief floor+Q buffer is 1247 MiB. In a
+  post-release >24-hour run the lowest guard sample was about 1.58 GiB, below the 2 GiB
   warning line and above the 1400 MiB admission floor and 1 GiB kill line; it
   recovered within five minutes. In the earlier memory-layer validation the
   worst `MemAvailable` reading was about 2.3 GiB with phase readings around
@@ -33,6 +35,11 @@
   setting can move both. The steady guard is 1 GiB with a 2 GiB warning line;
   a guard stop kills the rank and the deployment is down until restarted. The
   warning line logs only; it does not prevent a kill.
+- **Relief depth depends on retention.** The 185 MiB relief (floor 1215) leaves
+  a floor+Q buffer of 1247 MiB when Q=32, but 1215 MiB when Q=0. The historical
+  ~201.5 MiB drawdown would take the Q=0 minimum to about 1013 MiB, below the
+  1024 MiB kill line; Q=0 is therefore an open safety risk to watch. The
+  measured liveness probe ran at Q=32 (trough 2339.5 MiB).
 - **The memory layer is a safety net, not a zero-cost guarantee.** Admission
   and the 2 GiB warning line are armed. In the 64-sequence run six warning
   entries and four valve drops were logged; true headroom reached about
@@ -41,8 +48,9 @@
   backfill admitted 341 requests and aged relief admitted one, with zero
   timeouts; one warning episode occurred and recovered without a kill. The
   layer is fail-open; a broken hook or missing metric does not stop service.
-  Both new admission paths have been live-exercised; the underlying memory
-  drift is not reclaimed.
+  Both backfill and idle aged relief have been live-exercised; the v2.21.0
+  relief-active admission was still zero live (unit/simulation only), and the
+  underlying memory drift is not reclaimed.
 - **Page-cache valve is host-side and needs a helper.** It is a user unit on
   the node that runs the API server, with lingering enabled; it is not stopped
   by `cluster stop`. It needs `sudo -n /usr/local/sbin/vm-drop-caches`; a

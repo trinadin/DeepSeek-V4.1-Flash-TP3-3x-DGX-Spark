@@ -37,18 +37,31 @@ the worker containers' PID 1 through a role watcher).
   `retention_max_mib`, `retention_mib`, `retention_entries`,
   `retention_peak_mib`, `retention_charged_mib`, `retention_retired_mib`,
   `retention_evicted_mib`) and the scheduler fields (`backfill_enabled`,
-  `relief_mib`, `relief_after_s`, `backfill_admits`, `relief_admits`).
+  `relief_mib`, `relief_after_s`, `backfill_admits`, `relief_admits`,
+  `relief_active_enabled`, `relief_active_admits`, `aged_gate_enabled`,
+  `head_gate_s`, `gate_blocks`, `head_wait_s`, `head_reserve_mib`).
 - **Work-conserving backfill and aged-head relief** (`DS41_ADMIT_BACKFILL`,
   default 0 = off; this recipe sets 1; `DS41_ADMIT_FLOOR_RELIEF_MIB`, default
-  0; this recipe sets 100; `DS41_ADMIT_RELIEF_AFTER_S`, default 300). With
-  backfill on, the oldest waiter whose own reservation fits the floor, active
+  0; this recipe sets 185; `DS41_ADMIT_RELIEF_AFTER_S`, default 300;
+  `DS41_ADMIT_RELIEF_ACTIVE`, default 0; this recipe sets 1). With backfill
+  on, the oldest waiter whose own reservation fits the floor, active
   reservations and retention ledger is admitted; a non-fitting head no longer
-  blocks smaller requests behind it. If nothing is active and the head has
-  waited at least the relief age, and it fits at a floor reduced by the relief
-  amount but not at the normal floor, it is admitted first as one priority
-  relief decision for that aged head; each aged head gets one such decision,
-  and non-aged and ordinary decisions use the normal floor. The admission log
-  records the request's own reserve and mode (`fifo`, `backfill` or `relief`).
+  blocks smaller requests behind it. A head aged at least the relief age gets
+  one priority relief decision at a floor reduced by the relief amount if it
+  fits there but not at the normal floor. With `RELIEF_ACTIVE` on, this does
+  not require an idle lane: every active reservation and the ledger remain in
+  the arithmetic. The depth is clamped to
+  `min(relief, 100 + active + head.reserve)` so a small idle head keeps the
+  old relief-100 minimum; large heads and requests that can share the reduced
+  floor get the full benefit. The admission log records the request's own
+  reserve and mode (`fifo`, `backfill` or `relief`).
+- **Optional aged-head drain gate** (`DS41_ADMIT_AGED_GATE`, default 0;
+  `DS41_ADMIT_HEAD_GATE_S`, default 1200; requires backfill and relief). Once
+  the head is aged, not normal-fit and relief-feasible after active work
+  drains, younger backfills pause until the head is admitted, becomes
+  normal-fit, times out, or A falls below relief feasibility. This recipe
+  leaves the gate off because mixed-load simulation showed it shifted
+  timeouts onto small/mid requests under overload.
 - **Retention reservation** (`DS41_ADMIT_RETENTION_ALPHA`, default 0 = off;
   this recipe sets 0.10, maximum 32 MiB). While a request is in flight its
   body-based reservation is the active charge. When the response ends, the
@@ -125,8 +138,11 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_ADMIT_RETENTION_RECOVER_MIB` | `32` | minimum MemAvailable rise (MiB) credited to a trim or sustained idle recovery before retained charges are retired |
 | `DS41_ADMIT_RETENTION_IDLE_S` | `60` | seconds an idle rise above low-water must be sustained before idle recovery retires the oldest retained charges |
 | `DS41_ADMIT_BACKFILL` | `0` | admit the oldest fitting waiter behind a non-fitting head; this recipe sets `1` |
-| `DS41_ADMIT_FLOOR_RELIEF_MIB` | `0` | floor reduction (MiB) for one aged-head priority decision when nothing is active; this recipe sets `100` (floor 1,300) |
+| `DS41_ADMIT_FLOOR_RELIEF_MIB` | `0` | maximum floor reduction (MiB) for an aged head's priority relief; this recipe sets `185` (floor 1,215) |
 | `DS41_ADMIT_RELIEF_AFTER_S` | `300` | minimum head wait before priority relief is eligible |
+| `DS41_ADMIT_RELIEF_ACTIVE` | `0` | allow relief while active reservations still fit the same accounting; this recipe sets `1` |
+| `DS41_ADMIT_AGED_GATE` | `0` | pause younger backfills once a starved head is aged and relief-feasible after active work drains; this recipe leaves it off |
+| `DS41_ADMIT_HEAD_GATE_S` | `1200` | head age at which the optional gate can engage (never before the relief age) |
 | `DS41_TRIM` | `1` | API-server trim on/off |
 | `DS41_TRIM_FORCE_S` | `120` | forced trim interval while at most `DS41_TRIM_FORCE_MAX_RUNNING` requests run; this recipe sets `60` |
 | `DS41_TRIM_FORCE_MAX_RUNNING` | `2` | running-request ceiling for a forced trim; this recipe sets `64` |
@@ -137,7 +153,7 @@ the pinned image; change it only if the image's Python minor version changes.
 | `DS41_TRIM_LOG_MIN_MIB` | `8` | minimum idle trim return worth a log line |
 | `DS41_TRIM_FORCE_LOG_MIN_MIB` | `1` | minimum forced trim return worth a log line |
 
-The code defaults are 1,500 MiB / 180 s (trim defaults 120 s / running ceiling 2; this recipe sets 60 / 64). The recipe config overrides them to 1,400 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 80). Retention is off by default (`alpha=0`); this recipe enables `alpha=0.10` with a 32 MiB cap, 32 MiB recovery threshold and 60 s idle sustain. Backfill is off by default and relief defaults to 0 MiB; this recipe enables backfill and relief 100 MiB after 300 s. Lower
+The code defaults are 1,500 MiB / 180 s (trim defaults 120 s / running ceiling 2; this recipe sets 60 / 64). The recipe config overrides them to 1,400 MiB / 1,800 s. Reservation defaults are 256 MiB/MiB capped at 1024 MiB (this recipe sets 80). Retention is off by default (`alpha=0`); this recipe enables `alpha=0.10` with a 32 MiB cap, 32 MiB recovery threshold and 60 s idle sustain. Backfill is off by default and relief defaults to 0 MiB; this recipe enables backfill, relief 185 MiB after 300 s, and relief-active, with the gate off. Lower
 `DS41_ADMIT_FLOOR_MIB` only above the steady memguard line; the floor is a
 pause, not a kill. The 64-sequence run logged six 2 GiB warnings and four
 valve drops while trims continued at 16 and 64 running; no OOM or kill.
@@ -151,8 +167,8 @@ python3 layer/test_ds41engine.py
 
 The layer tests set `DS41_LAYER_TEST=1` and `DS41_LAYER_NO_APP=1`, so they
 exercise the middleware and hook without importing vLLM or starting a thread.
-The layer suite has 41 tests, including the backfill and aged-relief cases and
-the disabled-by-default equivalence path.
+The layer suite has 48 tests, including the backfill, active-relief, depth-clamp
+and optional gate cases, plus the disabled-by-default equivalence path.
 The engine test fakes the TileLang copy kernel and checks the 60-vs-58 shape,
 the untouched matching/None cases and idempotent install.
 

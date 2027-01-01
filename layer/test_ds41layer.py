@@ -63,14 +63,28 @@ def reset_retention_state(alpha=0.0, max_mib=32.0, recover_mib=32.0, idle_s=60.0
     ds41layer.RETENTION_ENABLED = alpha > 0.0 and max_mib > 0.0
 
 
-def reset_scheduler_state(backfill=False, relief_mib=0.0, relief_after_s=300.0):
-    """Reset the backfill/relief switches and counters."""
+def reset_scheduler_state(
+    backfill=False,
+    relief_mib=0.0,
+    relief_after_s=300.0,
+    relief_active=False,
+    aged_gate=False,
+    head_gate_s=1200.0,
+):
+    """Reset the backfill/relief/gate switches and counters."""
     ds41layer.ADMIT_BACKFILL = backfill
     ds41layer.ADMIT_FLOOR_RELIEF_MIB = relief_mib
     ds41layer.ADMIT_RELIEF_AFTER_S = relief_after_s
     ds41layer.RELIEF_ENABLED = relief_mib > 0.0
+    ds41layer.ADMIT_RELIEF_ACTIVE = relief_active
+    ds41layer.ADMIT_AGED_GATE = aged_gate
+    ds41layer.ADMIT_HEAD_GATE_S = head_gate_s
+    ds41layer.AGED_GATE_ENABLED = aged_gate and backfill and ds41layer.RELIEF_ENABLED
+    ds41layer.HEAD_GATE_S = max(head_gate_s, relief_after_s)
     ds41layer._admit_backfill_count = 0
     ds41layer._admit_relief_count = 0
+    ds41layer._admit_relief_active_count = 0
+    ds41layer._admit_gate_blocks = 0
 
 
 class AdmissionTests(unittest.TestCase):
@@ -89,6 +103,11 @@ class AdmissionTests(unittest.TestCase):
             ds41layer.ADMIT_FLOOR_RELIEF_MIB,
             ds41layer.ADMIT_RELIEF_AFTER_S,
             ds41layer.RELIEF_ENABLED,
+            ds41layer.ADMIT_RELIEF_ACTIVE,
+            ds41layer.ADMIT_AGED_GATE,
+            ds41layer.ADMIT_HEAD_GATE_S,
+            ds41layer.AGED_GATE_ENABLED,
+            ds41layer.HEAD_GATE_S,
         )
         reset_retention_state()
         reset_scheduler_state()
@@ -99,6 +118,8 @@ class AdmissionTests(unittest.TestCase):
         ds41layer._admit_timeout_count = 0
         ds41layer._admit_backfill_count = 0
         ds41layer._admit_relief_count = 0
+        ds41layer._admit_relief_active_count = 0
+        ds41layer._admit_gate_blocks = 0
         ds41layer._admit_completed_count = 0
         ds41layer._admit_longest_wait_ms = 0.0
         ds41layer._trim_wait_count = 0
@@ -130,6 +151,11 @@ class AdmissionTests(unittest.TestCase):
             ds41layer.ADMIT_FLOOR_RELIEF_MIB,
             ds41layer.ADMIT_RELIEF_AFTER_S,
             ds41layer.RELIEF_ENABLED,
+            ds41layer.ADMIT_RELIEF_ACTIVE,
+            ds41layer.ADMIT_AGED_GATE,
+            ds41layer.ADMIT_HEAD_GATE_S,
+            ds41layer.AGED_GATE_ENABLED,
+            ds41layer.HEAD_GATE_S,
         ) = self.orig_scheduler
 
     def test_room_high_does_not_wait(self):
@@ -834,14 +860,258 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(order, ["small", "head"])
         self.assertEqual(ds41layer._admit_relief_count, 0)
 
+    def test_relief_active_allows_aged_head_while_another_request_runs(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+        )
+        try:
+            ds41layer._avail_mib = lambda: 5000.0
+            active, _ = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertTrue(active)
+            ds41layer._avail_mib = lambda: 1550.0
+
+            async def scenario():
+                # normal: 1000 + 100 active + 500 = 1600 > 1550
+                # relief: 800 + 100 active + 500 = 1400 <= 1550
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(500.0))
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                ds41layer._release_admit_slot(500.0)
+
+            run(scenario())
+        finally:
+            ds41layer._release_admit_slot(100.0)
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(ds41layer._admit_relief_count, 1)
+        self.assertEqual(ds41layer._admit_relief_active_count, 1)
+
+    def test_relief_depth_is_clamped_to_previous_floor_for_small_idle_heads(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+        )
+        try:
+            ds41layer._avail_mib = lambda: 875.0
+
+            async def scenario():
+                # For a 50 MiB idle head the extra relief is clamped to
+                # 100 + 50 = 150, so the required level is 1000-150+50 = 900,
+                # not the 850 that unclamped relief200 would allow.
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(50.0))
+                await asyncio.sleep(0.08)
+                self.assertFalse(head.done())
+                ds41layer._avail_mib = lambda: 900.0
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                ds41layer._release_admit_slot(50.0)
+
+            run(scenario())
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(ds41layer._admit_relief_count, 1)
+
+    def test_idle_relief_is_not_counted_as_active_relief(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=185.0,
+            relief_after_s=0.02,
+            relief_active=True,
+        )
+        try:
+            # floor=1000, head=500, relief=185: normal needs 1500, relief
+            # needs 815+500=1315. Nothing else is active at admission.
+            ds41layer._avail_mib = lambda: 1450.0
+
+            async def scenario():
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(500.0))
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                ds41layer._release_admit_slot(500.0)
+
+            run(scenario())
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(ds41layer._admit_relief_count, 1)
+        self.assertEqual(ds41layer._admit_relief_active_count, 0)
+
+    def test_aged_gate_blocks_younger_backfills_until_head_admitted(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+            aged_gate=True,
+            head_gate_s=0.05,
+        )
+        order = []
+        try:
+            ds41layer._avail_mib = lambda: 5000.0
+            active, _ = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertTrue(active)
+            ds41layer._avail_mib = lambda: 1450.0
+
+            async def scenario():
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(600.0))
+                await asyncio.sleep(0.08)  # head aged; active keeps relief from fitting
+                self.assertFalse(head.done())
+                small = asyncio.create_task(ds41layer._acquire_admit_slot(100.0))
+                await asyncio.sleep(0.06)
+                # Without the gate this small request would fit normally
+                # (1000 + 100 active + 100 = 1200 <= 1450). The gate holds it.
+                self.assertFalse(small.done())
+                ds41layer._release_admit_slot(100.0)
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                order.append("head")
+                ds41layer._release_admit_slot(600.0)
+                self.assertTrue((await asyncio.wait_for(small, 1.0))[0])
+                order.append("small")
+                ds41layer._release_admit_slot(100.0)
+
+            run(scenario())
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(order, ["head", "small"])
+        self.assertEqual(ds41layer._admit_relief_count, 1)
+        self.assertGreaterEqual(ds41layer._admit_gate_blocks, 1)
+
+    def test_gate_waits_for_gate_age_before_blocking_backfill(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+            aged_gate=True,
+            head_gate_s=0.25,
+        )
+        order = []
+        try:
+            ds41layer._avail_mib = lambda: 5000.0
+            active, _ = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertTrue(active)
+            ds41layer._avail_mib = lambda: 1450.0
+
+            async def scenario():
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(600.0))
+                await asyncio.sleep(0.06)
+                small = asyncio.create_task(ds41layer._acquire_admit_slot(100.0))
+                self.assertTrue((await asyncio.wait_for(small, 1.0))[0])
+                order.append("small")
+                ds41layer._release_admit_slot(100.0)
+                ds41layer._release_admit_slot(100.0)  # release the pre-held active slot
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                order.append("head")
+                ds41layer._release_admit_slot(600.0)
+
+            run(scenario())
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(order, ["small", "head"])
+        self.assertEqual(ds41layer._admit_gate_blocks, 0)
+
+    def test_gate_releases_when_head_cannot_fit_even_at_relief(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 2.0
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+            aged_gate=True,
+            head_gate_s=0.02,
+        )
+        order = []
+        try:
+            ds41layer._avail_mib = lambda: 1250.0
+
+            async def scenario():
+                # head reserve 600 needs 1400 at relief, so relief is not
+                # feasible at 1250; the gate must not block a fitting small.
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(600.0))
+                await asyncio.sleep(0.06)
+                small = asyncio.create_task(ds41layer._acquire_admit_slot(100.0))
+                self.assertTrue((await asyncio.wait_for(small, 1.0))[0])
+                order.append("small")
+                ds41layer._release_admit_slot(100.0)
+                ds41layer._avail_mib = lambda: 1700.0
+                self.assertTrue((await asyncio.wait_for(head, 1.0))[0])
+                order.append("head")
+                ds41layer._release_admit_slot(600.0)
+
+            run(scenario())
+        finally:
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(order, ["small", "head"])
+        self.assertEqual(ds41layer._admit_gate_blocks, 0)
+
+    def test_gate_releases_when_aged_head_times_out(self):
+        old_wait, old_avail = ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib
+        ds41layer.ADMIT_MAX_WAIT_S = 0.30
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=0.02,
+            relief_active=True,
+            aged_gate=True,
+            head_gate_s=0.05,
+        )
+        try:
+            ds41layer._avail_mib = lambda: 5000.0
+            active, _ = run(ds41layer._acquire_admit_slot(100.0))
+            self.assertTrue(active)
+            ds41layer._avail_mib = lambda: 1450.0
+
+            async def scenario():
+                head = asyncio.create_task(ds41layer._acquire_admit_slot(600.0))
+                await asyncio.sleep(0.08)
+                small = asyncio.create_task(ds41layer._acquire_admit_slot(100.0))
+                await asyncio.sleep(0.06)
+                self.assertFalse(small.done())
+                admitted, _ = await asyncio.wait_for(head, 1.0)
+                self.assertFalse(admitted)  # head times out; gate must not stick
+                self.assertTrue((await asyncio.wait_for(small, 1.0))[0])
+                ds41layer._release_admit_slot(100.0)
+
+            run(scenario())
+        finally:
+            ds41layer._release_admit_slot(100.0)
+            ds41layer.ADMIT_MAX_WAIT_S, ds41layer._avail_mib = old_wait, old_avail
+        self.assertEqual(ds41layer._admit_timeout_count, 1)
+        self.assertGreaterEqual(ds41layer._admit_gate_blocks, 1)
+
     def test_scheduler_snapshot_exposes_backfill_and_relief(self):
-        reset_scheduler_state(backfill=True, relief_mib=100.0, relief_after_s=300.0)
+        reset_scheduler_state(
+            backfill=True,
+            relief_mib=200.0,
+            relief_after_s=300.0,
+            relief_active=True,
+            aged_gate=True,
+            head_gate_s=1200.0,
+        )
         snap = ds41layer.admission_snapshot()
         self.assertTrue(snap["backfill_enabled"])
-        self.assertEqual(snap["relief_mib"], 100.0)
+        self.assertEqual(snap["relief_mib"], 200.0)
         self.assertEqual(snap["relief_after_s"], 300.0)
         self.assertEqual(snap["backfill_admits"], 0)
         self.assertEqual(snap["relief_admits"], 0)
+        self.assertTrue(snap["relief_active_enabled"])
+        self.assertTrue(snap["aged_gate_enabled"])
+        self.assertEqual(snap["head_gate_s"], 1200.0)
+        self.assertEqual(snap["relief_active_admits"], 0)
+        self.assertEqual(snap["gate_blocks"], 0)
+        self.assertEqual(snap["head_wait_s"], 0.0)
+        self.assertEqual(snap["head_reserve_mib"], 0.0)
 
 
 if __name__ == "__main__":

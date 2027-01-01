@@ -112,8 +112,10 @@ restored the 1.x admission, trim and valve. If a rank is killed:
   (1400 MiB) — or below the floor plus the active reservations in flight,
   including the arrival's own, plus the bounded retention ledger — is queued in
   the event loop; the oldest waiter whose own reserve fits is admitted even if
-  the head does not fit. Each idle head aged 300 s gets one priority decision at
-  a 100 MiB lower floor (1300 MiB) when it fits there. At 1800 s without room the
+  the head does not fit. Each head aged 300 s gets one priority relief decision
+  at a floor up to 185 MiB lower (1215 MiB), usable while active reservations
+  still fit the same accounting; the depth is clamped for small idle heads. At
+  1800 s without room the
   layer answers JSON 503 `admission_timeout` with `Retry-After: 5` and adds no
   reservation. Each admitted chat request reserves 80 MiB per MiB of request
   body (capped at 1024 MiB; missing Content-Length takes the maximum). When a

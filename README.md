@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.20.2.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.21.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,54 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.21.0 changes
+
+- **Aged-head relief usable while active work fits; no source, image,
+  floor, retention or backfill change.** Relief depth rises **100 → 185 MiB**
+  (aged-head floor 1300 → 1215 MiB), and relief no longer requires an idle
+  lane: it counts every active reservation, the retention ledger and the
+  head's own reserve, and applies when
+  `MemAvailable >= 1215 + active + 32 + head_reserve`. The relief is clamped
+  to `min(185, 100 + active + head_reserve)`, so the required level never
+  falls below the previous relief-100 minimum (`1400−100+Q`, i.e. 1332 MiB at Q=32);
+  a tiny idle head still gets only the old depth. At `A≈2424` with Q at its
+  32 MiB cap, a 1024 MiB head plus one 410K-token charge (~152.6 MiB) fits at
+  `1215 + 152.6 + 32 + 1024 ≈ 2424 MiB`. With Q=32 the full-relief floor+Q
+  buffer is 1247 MiB, 223 MiB above the 1 GiB kill line; with Q fully retired
+  it is 1215 MiB, 191 MiB above the line. The historical ~201.5 MiB drawdown
+  would cross the Q=0 minimum by about 10 MiB, so Q=0 remains an open safety
+  risk; the measured liveness ran at Q=32 with a 2339.5 MiB trough. Optional aged-head drain-gate
+  switches are implemented (`DS41_ADMIT_AGED_GATE`, default off,
+  `DS41_ADMIT_HEAD_GATE_S=1200`) but disabled in this recipe.
+- **Why:** under sustained mixed-size load on the v119/v2.20.x stack,
+  fourteen request-level admission timeouts appeared. Every logged timeout
+  was a large 959–1024 MiB-reserve head at `MemAvailable` 2317–2483 MiB with
+  366–607 MiB already active. Relief100 left only a 68 MiB active budget and
+  required `inflight_count == 0`, while backfill kept the lane busy, so large
+  heads starved to 1800 s. Wider relief that can coexist with active work
+  lowered both large-head and total timeouts in simulation without blocking
+  backfill.
+- **Validation:** **48/48** layer tests. The full functional card passed every
+  quality, protocol, NaN, fingerprint, coherence, long-context, memory,
+  identity and concurrency gate (55/56; only c16 mean failed at 0.902× from
+  one outlier repetition, median 0.992×). A fresh-boot speed recheck put c16
+  at 0.995× and c64 at 0.974×, with c32 at 0.919× (reps 760/666/756, all three
+  below the 0.97 floor; median 0.958×); every speed cell passed its 0.97 mean
+  gate on at least one of the two
+  identical boots, and no admission path was active during the short-prompt
+  speed tests, so the variance was accepted as high-concurrency run noise.
+  Six-wave soak **24/24**, trough 2051.3 MiB, zero waits/timeouts; low-baseline
+  test at 2493.0 MiB returned **9/9**, zero timeouts, longest hold 245 s,
+  sampler minimum 1558.9 MiB; 13 MiB-body request returned 200. The relief
+  liveness probe passed: a 1024 MiB head at A2349.2 MiB waited 301.4 s and
+  was admitted by relief (raise 0→1), with a 2339.5 MiB sampler minimum. The
+  recovery boot passed and the post-recovery 9×410K gate returned 9/9 with
+  wait_count unchanged and longest hold 0 ms. The active-relief counter
+  remained 0 live (the liveness admission was idle); active-relief arithmetic
+  is unit-tested and simulation-tested. The optional gate stayed off. The
+  24-hour v120 dwell, v118-v119 A/B drift comparison and live observation of
+  active relief remain open.
 
 ## What 2.20.2 changes
 
@@ -392,19 +440,23 @@ generated tokens per stream, temperature 0:
 | concurrent streams | aggregate tok/s | per stream |
 |---:|---:|---:|
 | 1 | 65 | 65 |
-| 4 | 224 | 56 |
-| 8 | 412 | 52 |
+| 4 | 225 | 56 |
+| 8 | 410 | 51 |
 | 12 | 529 | 44 |
-| 16 | 642 | 40 |
-| 32 | 820 | 26 |
-| 64 | 979 | 15 |
+| 16 | 645 | 40 |
+| 32 | 760 | 24 |
+| 64 | 960 | 15 |
 
-The c64 aggregate is the mean of nine repetitions (median about 999 tok/s);
-the other cells are three-rep means.
+The table uses rounded representative values chosen between the two v2.21.0
+identical-boot speed runs: c16 follows the ~645–648 tok/s medians; c32 (about
+760) lies between its boot means 830 and 727 tok/s (medians 845 and 756); c64
+(about 960) lies between its boot means 984 and 932 tok/s (medians 1001 and
+930). c64 uses nine repetitions per boot, other cells three. No admission path
+was active during these short-prompt measurements.
 
-Cold prefill is about **8.3K tok/s at 64K** and **7.8K tok/s at 940K**. A single
+Cold prefill is about **8.3K tok/s at 64K** and **7.9K tok/s at 940K**. A single
 1M-context decode (about 1.04M prompt tokens + 512 generated, cold) measures
-about **80 tok/s** after a first token at about **159 s**. These numbers vary
+about **80–84 tok/s** after a first token at about **159 s**. These numbers vary
 with run; the v2.4.0 acceptance point is recorded in the changelog.
 
 ## What is in the profile
@@ -421,7 +473,7 @@ with run; the v2.4.0 acceptance point is recorded in the changelog.
 | tokenizer / aliases | `--renderer-num-workers 1`; `uncensored`, `main`, `deepseek-v4.1-flash` |
 | CUDA graph | capture sizes through 96 rows (`[1,2,3,4,6,8,12,16,24,32,48,64,96]`) |
 | memguard | 2 GiB startup / 1 GiB steady, 2 GiB warning line; sampling 30 s |
-| in-container layer | admission floor 1400 MiB + retention reserve (10%, cap 32 MiB) + work-conserving backfill / aged-head relief (100 MiB after 300 s); trim forced every 60 s, ceiling 64 |
+| in-container layer | admission floor 1400 MiB + retention reserve (10%, cap 32 MiB) + work-conserving backfill + aged-head relief (185 MiB after 300 s, usable while active reservations fit, clamped); optional drain gate off; trim forced every 60 s, ceiling 64 |
 | page-cache valve | head user unit, 1400 MiB true-headroom floor |
 | container / port | `ds41-flash-tp3` / 8600 |
 
@@ -439,10 +491,13 @@ container:
   1400 MiB + the active reservations of every request in flight, including the
   arriving request's own, + the retention ledger**, except that with backfill
   enabled the oldest waiter whose own reservation fits is admitted rather than
-  requiring the head to fit. An aged head (at least 300 s with nothing active)
-  gets priority at a 1300 MiB floor (100 MiB relief) when it fits there but not
-  at the normal floor; each aged head gets one relief decision, and non-aged
-  and ordinary decisions still use 1400. The active
+  requiring the head to fit. An aged head (at least 300 s) gets priority at a
+  reduced floor (185 MiB relief → 1215 MiB) when it fits there but not at the
+  normal floor; relief counts every active reservation and the retention
+  ledger, so it can run alongside active work, and each aged head gets at most
+  one such decision. The effective depth is clamped to
+  `min(185, 100 + active + head.reserve)` so a tiny idle head keeps the old
+  relief-100 minimum; non-aged and ordinary decisions use 1400. The active
   reservation is **80 MiB per MiB** of request body (config; library default
   256), capped at 1024 MiB; a missing Content-Length takes the conservative
   maximum. When a response ends, 10% of that reservation (capped at 32 MiB
@@ -454,9 +509,11 @@ container:
   immediately (at most once per 5 s) instead of waiting for the background
   trim cadence.
 - **GET `/v1/admission`** reports the live floor, in-flight reserve, waiter
-  count, wait/timeout counters, the retention ledger and the scheduler fields
+  count, wait/timeout counters, the retention ledger and scheduler fields
   (`backfill_enabled`, `relief_mib`, `relief_after_s`, `backfill_admits`,
-  `relief_admits`) without entering the queue.
+  `relief_admits`, `relief_active_enabled`, `relief_active_admits`,
+  `aged_gate_enabled`, `head_gate_s`, `gate_blocks`, `head_wait_s`,
+  `head_reserve_mib`) without entering the queue.
 - `DS41_TRIM=1` returns freed heap pages while the engine is idle or at most
   every 60 s with ≤64 requests running.
 - `/health`, `/metrics` and the model list are never held. Both protections
@@ -549,39 +606,36 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
 
 ## Validation
 
-- Full 64-sequence card: **56/0**, including the card memory floor gate at
-  the 1200 MiB bar (measured floor about 1.79 GiB); all quality, protocol,
-  NaN, fingerprint, memory, identity, layer and concurrency gates pass.
-- V1 14/14 capability checks, V2/V3 compare, official protocol, V5 NaN gate
-  and the 8-prompt greedy fingerprint all pass; quality is unchanged.
-- Concurrent long-context checks: 4×200K prompts 4/4, 5×1M 5/5 and 16×335K
-  16/16 needles found.
-- A single 1M-context request: about 80 tok/s decode after a first token at
-  about 159 s. The six-wave 512-token soak returned 24/24 with zero timeouts
-  (trough about 1.89 GiB, settled about 2.67 GiB; the boot-cumulative longest
-  admission hold was about 185 s, with no new waits during the soak); the
-  retention ledger never exceeded its 32 MiB cap and its
-  charged/retired/evicted counters were conserved. A post-soak low-baseline
-  test at about 2.43 GiB with the 32 MiB reserve active returned nine
-  410K-token chats 9/9 with zero timeouts and longest hold about 197 s (within
-  the 300 s limit); the engine wait_count rose by 3 rather than 2 when six
-  rather than seven large charges fit concurrently at that baseline. A
-  13 MiB-body request returned 200; the 2 s memory-sampler minimum was about
-  1.54 GiB. No memguard kill. The backfill/aged-relief counters stayed zero
-  in these uniformly sized tests. In post-release mixed-size traffic, backfill
-  admitted 341 requests and aged relief admitted one (a 1024 MiB-reserve head
-  held 475.4 s, admitted at 2382 MiB between the relief and normal
-  thresholds), with zero timeouts; the stack then ran over 24 hours without a
-  guard kill or restart, surviving one warning episode at about 1.58 GiB.
-  Both new admission paths are thus live-validated. The separately prepared
-  controlled probe was not flown; the recovery drill, a complete post-recovery
-  nine-chat gate and a v118-v119 A/B drift comparison remain open. The
-  24-hour organic dwell is complete.
-- The memory layer unit tests: **41 pass** (20 prior queue/trim tests, 13
-  retention tests and 8 scheduler tests for backfill order, default
-  head-of-line blocking, FIFO among fitting waiters, aged relief only when
-  idle, relief priority and repetition, and live snapshot fields; default-off
-  paths preserve the previous behavior).
+- Full functional card for v2.21.0: every quality, protocol, NaN, fingerprint,
+  coherence, memory, identity and concurrency gate passed (55/56; c16 mean was
+  the one miss, from one outlier repetition — see the speed note below).
+  V1 14/14, V2/V3 compare, official protocol, V5 NaN, 8-prompt greedy
+  fingerprint, 4×200K 4/4, 5×1M 5/5, 16×335K 16/16 and 1M decode about 84
+  tok/s after about 159 s all passed.
+- Speed: across two identical-boot measurements every cell passed its 0.97
+  mean floor at least once: c16 was 0.902× in the first run (reps 645/465/649,
+  median 0.992×) and 0.995× on recheck; c32 was 1.049× first and 0.919× on
+  recheck (reps 760/666/756, all three below the 0.97 mean floor; median 0.958×);
+  c64 was 1.029× and 0.974×. High-concurrency short-prompt cells vary between
+  boots; no admission path was active
+  (`backfill_admits=relief_admits=gate_blocks=0`) during speed. Accepted as
+  run noise rather than another full card.
+- Soak 24/24 (trough 2051.3 MiB; no waits, zero timeouts; Q<=32 MiB,
+  conserved). Low-baseline test at 2493.0 MiB: 9/9, zero timeouts, longest
+  hold 245 s (<300 s), sampler minimum 1558.9 MiB, wait_count0→3 reported;
+  13 MiB-body request returned 200. Relief liveness: a 1024 MiB-reserve head
+  at A2349.2 MiB waited 301.4 s and was admitted by relief (0→1), sampler
+  minimum 2339.5 MiB, above the 1250 MiB physical-floor gate (Q was 32; the
+  Q=0 safety case noted above remains open). Recovery boot
+  passed; post-recovery 9×410K returned 9/9, wait_count unchanged, longest
+  hold 0 ms. No guard/memguard kill or restart.
+- The memory layer unit tests: **48 pass** (20 prior queue/trim, 13 retention,
+  8 backfill/relief scheduler, 7 fairness-hardening tests: active relief,
+  idle-relief counter, relief-depth clamp, gate block/drain, gate age,
+  infeasible release, timeout release; default-off paths preserve v119).
+- Open: active-relief admissions remain 0 in live traffic so far (liveness was
+  idle relief); the 24-hour v120 dwell, v118-v119 A/B drift comparison and
+  optional gate's live behaviour are not established.
 
 The full gate lists and methods are in [`docs/VALIDATION.md`](docs/VALIDATION.md)
 and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).

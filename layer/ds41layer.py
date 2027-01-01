@@ -27,6 +27,16 @@ Two small protections run only in PID 1 of each container (admission on the API 
   behind it. An aged head (DS41_ADMIT_RELIEF_AFTER_S) gets priority relief at a
   bounded lower floor (DS41_ADMIT_FLOOR_RELIEF_MIB) when nothing is active, so
   fairness and progress are preserved. Both are off by default.
+* Optional fairness hardening (off by default):
+  DS41_ADMIT_RELIEF_ACTIVE=1 lets an aged head use relief while other requests are
+  active when the reduced floor plus their reservations and the head's own still
+  fit; the memory arithmetic is unchanged. DS41_ADMIT_AGED_GATE=1 stops younger
+  backfills once a starved head reaches DS41_ADMIT_HEAD_GATE_S (default 1200 s)
+  and could fit at the relief floor after active work drains, so backfill cannot
+  keep the lane permanently busy while a large head starves. The gate releases
+  when the head is admitted, when it becomes normally admissible, when it times
+  out, or when available memory drops below the relief feasibility it was
+  protecting.
 
 Neither touches the engine, the scheduler, the KV pool or the tokenizer. Both are
 fail-open: a broken hook or an unreadable /proc/meminfo must not stop a boot or fail a
@@ -40,6 +50,8 @@ DS41_ADMIT_RESERVE_MAX_MIB=1024, DS41_ADMIT_RETENTION_ALPHA=0,
 DS41_ADMIT_RETENTION_MAX_MIB=32, DS41_ADMIT_RETENTION_RECOVER_MIB=32,
 DS41_ADMIT_RETENTION_IDLE_S=60, DS41_ADMIT_BACKFILL=0,
 DS41_ADMIT_FLOOR_RELIEF_MIB=0, DS41_ADMIT_RELIEF_AFTER_S=300,
+DS41_ADMIT_RELIEF_ACTIVE=0, DS41_ADMIT_AGED_GATE=0,
+DS41_ADMIT_HEAD_GATE_S=1200,
 DS41_TRIM_WAIT_S=5,
 DS41_TRACE_MEM=0 (diagnostic).
 DS41_LAYER_TEST=1 allows the unit test to exercise the
@@ -86,6 +98,12 @@ ADMIT_BACKFILL = os.environ.get("DS41_ADMIT_BACKFILL", "0") not in ("0", "false"
 ADMIT_FLOOR_RELIEF_MIB = max(0.0, float(os.environ.get("DS41_ADMIT_FLOOR_RELIEF_MIB", "0")))
 ADMIT_RELIEF_AFTER_S = max(0.0, float(os.environ.get("DS41_ADMIT_RELIEF_AFTER_S", "300")))
 RELIEF_ENABLED = ADMIT_FLOOR_RELIEF_MIB > 0.0
+ADMIT_RELIEF_ACTIVE = os.environ.get("DS41_ADMIT_RELIEF_ACTIVE", "0") not in ("0", "false", "no", "")
+ADMIT_AGED_GATE = os.environ.get("DS41_ADMIT_AGED_GATE", "0") not in ("0", "false", "no", "")
+ADMIT_HEAD_GATE_S = max(0.0, float(os.environ.get("DS41_ADMIT_HEAD_GATE_S", "1200")))
+RELIEF_SAFE_BASE_MIB = 100.0
+AGED_GATE_ENABLED = ADMIT_AGED_GATE and ADMIT_BACKFILL and RELIEF_ENABLED
+HEAD_GATE_S = max(ADMIT_HEAD_GATE_S, ADMIT_RELIEF_AFTER_S)
 
 TEST = os.environ.get("DS41_LAYER_TEST") == "1"
 OWNER_PID = os.environ.get("DS41_LAYER_PID", "1")
@@ -99,6 +117,8 @@ _admit_wait_count = 0
 _admit_timeout_count = 0
 _admit_backfill_count = 0
 _admit_relief_count = 0
+_admit_relief_active_count = 0
+_admit_gate_blocks = 0
 _admit_completed_count = 0
 _admit_longest_wait_ms = 0.0
 _trim_wait_count = 0
@@ -169,11 +189,12 @@ def _request_content_length(scope) -> int | None:
 class _AdmitWaiter:
     """One queued request: its reserve, and when it joined the FIFO."""
 
-    __slots__ = ("reserve_mib", "enqueued")
+    __slots__ = ("reserve_mib", "enqueued", "gated")
 
     def __init__(self, reserve_mib: float):
         self.reserve_mib = reserve_mib
         self.enqueued = time.monotonic()
+        self.gated = False
 
 
 def _request_reserve_mib(scope) -> float:
@@ -197,13 +218,18 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
 
     With backfill enabled, the oldest waiter whose own reserve fits is chosen;
     a non-fitting head no longer blocks smaller requests behind it. After an
-    aged head has waited ``ADMIT_RELIEF_AFTER_S`` with nothing active, it gets
-    priority at the reduced relief floor if it fits there. Normal decisions
+    aged head has waited ``ADMIT_RELIEF_AFTER_S`` it gets priority at the
+    reduced relief floor if it fits there (and, when
+    ``DS41_ADMIT_RELIEF_ACTIVE`` is on, even if other requests are active, as
+    long as their reservations plus the head's also fit). An optional aged-head
+    gate pauses younger backfills late in a starved head's wait so active work
+    can drain and relief (or normal admission) can admit it. Normal decisions
     always use the unrelieved floor.
     """
     global _admitting_inflight_mib, _admitting_inflight_count
     global _admit_wait_count, _admit_timeout_count, _admit_longest_wait_ms
     global _admit_backfill_count, _admit_relief_count
+    global _admit_relief_active_count, _admit_gate_blocks
     me = _AdmitWaiter(reserve_mib)
     _admit_waiters.append(me)
     t0 = time.monotonic()
@@ -217,12 +243,30 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
             chosen_backfill = False
             base = ADMIT_FLOOR_MIB + _admitting_inflight_mib + _retention_mib
             if avail >= 0.0:
-                # Aged head first: with nothing active, let a long-waiting head
-                # use the narrow floor relief before younger normal-fit waiters.
-                if RELIEF_ENABLED and _admitting_inflight_count == 0 and _admit_waiters:
+                # Aged head first: let a long-waiting head use the reduced
+                # relief floor before younger normal-fit waiters. With
+                # RELIEF_ACTIVE the memory arithmetic still includes every
+                # active reservation; only the old idle-only policy is relaxed.
+                if (
+                    RELIEF_ENABLED
+                    and (ADMIT_RELIEF_ACTIVE or _admitting_inflight_count == 0)
+                    and _admit_waiters
+                ):
                     head = _admit_waiters[0]
                     if now - head.enqueued >= ADMIT_RELIEF_AFTER_S:
-                        relief_base = max(0.0, base - ADMIT_FLOOR_RELIEF_MIB)
+                        # Do not let extra relief depth push the required
+                        # MemAvailable below the previous relief-100 minimum for
+                        # a tiny idle head. The full configured depth is used
+                        # only when the head's own reserve plus active work is
+                        # at least the safe base; together the required level
+                        # is never below floor - 100 + Q.
+                        relief_amount = min(
+                            ADMIT_FLOOR_RELIEF_MIB,
+                            RELIEF_SAFE_BASE_MIB
+                            + _admitting_inflight_mib
+                            + head.reserve_mib,
+                        )
+                        relief_base = max(0.0, base - relief_amount)
                         if (
                             avail >= relief_base + head.reserve_mib
                             and avail < base + head.reserve_mib
@@ -230,7 +274,34 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
                             chosen = head
                             chosen_relief = True
                 if chosen is None:
-                    if ADMIT_BACKFILL:
+                    head_gate = False
+                    if AGED_GATE_ENABLED and _admit_waiters:
+                        gate_head = _admit_waiters[0]
+                        if now - gate_head.enqueued >= HEAD_GATE_S:
+                            head_normal = avail >= base + gate_head.reserve_mib
+                            idle_relief_amount = min(
+                                ADMIT_FLOOR_RELIEF_MIB,
+                                RELIEF_SAFE_BASE_MIB + gate_head.reserve_mib,
+                            )
+                            relief_idle_base = max(
+                                0.0, ADMIT_FLOOR_MIB - idle_relief_amount
+                            )
+                            head_relief_possible = (
+                                avail
+                                >= relief_idle_base
+                                + _retention_mib
+                                + gate_head.reserve_mib
+                            )
+                            # The head is not normally admissible now, but could
+                            # be at the relief floor once active work drains.
+                            # Stop newcomers from refilling the lane so it can.
+                            if (not head_normal) and head_relief_possible:
+                                head_gate = True
+                    if head_gate:
+                        if not me.gated:
+                            me.gated = True
+                            _admit_gate_blocks += 1
+                    elif ADMIT_BACKFILL:
                         for candidate in _admit_waiters:
                             if avail >= base + candidate.reserve_mib:
                                 chosen = candidate
@@ -244,10 +315,13 @@ async def _acquire_admit_slot(reserve_mib: float) -> float:
                             chosen = head
             if avail < 0.0 or chosen is me:
                 held = time.monotonic() - t0
+                active_before = _admitting_inflight_count
                 _admitting_inflight_mib += reserve_mib
                 _admitting_inflight_count += 1
                 if chosen_relief:
                     _admit_relief_count += 1
+                    if active_before > 0:
+                        _admit_relief_active_count += 1
                 elif chosen_backfill and ADMIT_BACKFILL:
                     _admit_backfill_count += 1
                 if held >= 1.0:
@@ -449,6 +523,12 @@ def admission_snapshot() -> dict:
         ret_retired = _retention_retired_mib
         ret_evicted = _retention_evicted_mib
         ret_charged = _retention_charged_mib
+    head_wait_s = 0.0
+    head_reserve_mib = 0.0
+    if _admit_waiters:
+        head = _admit_waiters[0]
+        head_wait_s = round(max(0.0, time.monotonic() - head.enqueued), 1)
+        head_reserve_mib = round(head.reserve_mib, 2)
     return {
         "enabled": ADMIT_ENABLED,
         "floor_mib": ADMIT_FLOOR_MIB,
@@ -467,6 +547,13 @@ def admission_snapshot() -> dict:
         "relief_after_s": ADMIT_RELIEF_AFTER_S,
         "backfill_admits": _admit_backfill_count,
         "relief_admits": _admit_relief_count,
+        "relief_active_enabled": ADMIT_RELIEF_ACTIVE,
+        "relief_active_admits": _admit_relief_active_count,
+        "aged_gate_enabled": AGED_GATE_ENABLED,
+        "head_gate_s": HEAD_GATE_S,
+        "gate_blocks": _admit_gate_blocks,
+        "head_wait_s": head_wait_s,
+        "head_reserve_mib": head_reserve_mib,
         "max_wait_s": ADMIT_MAX_WAIT_S,
         "poll_ms": ADMIT_POLL_S * 1000.0,
         "inflight_reserve_mib": round(_admitting_inflight_mib, 2),
@@ -613,6 +700,8 @@ def install_admission(app):
         f"retention alpha {ADMIT_RETENTION_ALPHA:.2f} max {ADMIT_RETENTION_MAX_MIB:.0f} MiB, "
         f"backfill {'on' if ADMIT_BACKFILL else 'off'} "
         f"relief {ADMIT_FLOOR_RELIEF_MIB:.0f} MiB/{ADMIT_RELIEF_AFTER_S:.0f}s, "
+        f"relief-active {'on' if ADMIT_RELIEF_ACTIVE else 'off'}, "
+        f"aged-gate {'on' if AGED_GATE_ENABLED else 'off'}/{HEAD_GATE_S:.0f}s, "
         f"pid {os.getpid()})"
     )
     return out

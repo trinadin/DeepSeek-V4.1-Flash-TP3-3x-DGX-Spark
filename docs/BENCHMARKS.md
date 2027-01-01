@@ -1,11 +1,15 @@
 # Benchmarks
 
-**Current v2.20.2 numbers are in the README's Performance table.** The
+**Current v2.21.0 numbers are in the README's Performance table.** The
 sections below are the 2.1.0 memory-layer benchmark report kept as history;
-the scoring method and comparisons were not re-run for v2.20.2. The latest
-full card measured c1/c4/c8/c12/c16/c32/c64 = about 65 / 224 / 412 / 529 /
-642 / 820 / 979 tok/s, c64 9-rep median about 999 tok/s, 1M decode about
-80 tok/s after about 159 s, with prefill about 8.3K@64K and 7.8K@940K.
+the scoring method and comparisons were not re-run for v2.21.0. The latest
+speed runs measured c1/c4/c8/c12 about 65 / 225 / 410 / 529 tok/s; the
+high-concurrency cells varied between boots: c16 about 587–648 tok/s (median
+645–648), c32 about 727–830 (median 756–845; the second boot's three reps
+760/666/756 were all below its 0.97 mean floor), c64 about 932–984 (median
+930–1001). 1M decode was about 84 tok/s after about 159 s; prefill was about
+8.3K@64K and 7.9K@940K. See the changelog and validation note for the speed
+variance.
 
 
 The 2.1.0 numbers below are from the memory-layer validation run on

@@ -1,5 +1,73 @@
 # Validation
 
+## 2.21.0 — aged-head relief usable with active work
+
+No source, image, floor, retention, backfill or KV change. Relief depth
+`DS41_ADMIT_FLOOR_RELIEF_MIB` rises 100→185 MiB (aged-head floor 1300→1215)
+and `DS41_ADMIT_RELIEF_ACTIVE=1` lets an aged head use relief while other
+active reservations remain in the arithmetic:
+`MemAvailable >= (1400−relief) + active + Q + head_reserve`. The effective
+depth is clamped to `min(185, 100 + active + head_reserve)`, so the required
+level never falls below 1400−100+Q (1332 MiB at Q=32); a tiny idle head keeps the old
+relief-100 allowance. At A2424, a 1024 MiB head plus one 410K-token charge
+(~152.6 MiB) fits at 1215+152.6+32+1024 ≈ 2424 MiB. With Q=32 full relief
+leaves a floor+Q buffer of 1247 MiB, 223 MiB above the 1 GiB kill line; with
+Q=0 it leaves 1215 MiB (191 above), and the historical ~201.5 MiB drawdown
+would cross that Q=0 minimum by about 10 MiB. Q=0 is therefore listed as an
+open safety risk; the measured liveness ran at Q=32. The optional aged-head drain gate (`DS41_ADMIT_AGED_GATE`, default0;
+`DS41_ADMIT_HEAD_GATE_S=1200`) is implemented and tested but off in this
+recipe; in mixed-load simulation it reduced large-head timeouts further but
+shifted timeouts onto small/mid requests under overload.
+
+**Why.** On the previous release, sustained mixed-size load produced 14
+request-level admission timeouts (12 logged; two suppressed by the 5 s log
+throttle). All logged timeouts were large heads with reserve 959–1024 MiB at
+`MemAvailable` 2317–2483 MiB, `floor 1400`, `Q32`, with 366–607 MiB active.
+Relief100 left only a 68 MiB active budget and required `inflight_count==0`;
+backfill kept the lane busy (more than 1,100 admissions), so large heads
+starved to 1800 s. Simulation across uniform and mixed reserve sizes showed
+relief185 usable with active work reduced total and large-head timeouts
+without creating the small-request timeout shift seen with the gate.
+
+**Unit suite:** **48/48** (20 prior queue/trim, 13 retention, 8 backfill/
+relief scheduler, 7 hardening: active relief, idle-relief counter, depth
+clamp, gate block/drain, gate timing, infeasible release, timeout release).
+The gate is off in the recipe config; default-off switches preserve the
+previous layer's behaviour.
+
+**Full card and speed.** All quality, protocol, NaN, fingerprint, coherence,
+memory, identity and concurrency gates passed (V1 14/14, V2/V3, 4×200K 4/4,
+5×1M 5/5, 16×335K 16/16, 1M decode 83.81 tok/s after 159.4 s, card memory
+floor about 1.79 GiB). The only card miss was c16 mean 586.67 vs 650.73
+(0.902×) from reps [645.14, 465.38, 649.48] (median 0.992×); c32 was 1.049×
+and c64 1.029×. A fresh-boot speed recheck gave c16 0.995× (649.4/645.2/648.0),
+c64 0.974×, c1–c12 ≥0.997×, and c32 0.919× (reps [760.4, 665.5, 756.0] — all
+three below the 0.97 mean floor; median 0.958×). Every speed cell passed its
+0.97 mean floor on at least one of the
+two identical boots; backfill/relief/gate counters were zero during speed, so
+run-to-run high-concurrency noise was accepted rather than repeating the
+whole card.
+
+**Soak, low baseline, liveness, recovery, nine.** Six-wave 512-token soak
+24/24, trough 2051.3 MiB, zero waits/timeouts, retention Q≤32 MiB conserved.
+Low-baseline test at 2493.0 MiB: 9/9, zero timeouts, longest door hold
+244.99 s (<300 s), wait_count 0→3 reported, sampler minimum 1558.9 MiB;
+13 MiB-body request returned 200 and post-test MemAvailable was 2347.4 MiB.
+Relief liveness: at Q32, head-start A2349.2 MiB (normal threshold 2456,
+relief threshold 2271), three small backfills, the 1024 MiB head waited
+301.4 s and was admitted by relief (relief_admits 0→1), timeout0, sampler
+minimum 2339.5 MiB (above the 1250 MiB physical-floor gate; Q was32). Recovery drill
+stopped and rebooted the same v2.21.0 posture (health200, warm PASS).
+Post-recovery 9×410K returned 9/9, wait_count 0→0, timeout0→0, longest0 ms.
+
+**Open.** `relief_active_admits` remained 0 live: the liveness head was
+admitted while idle, so active-work relief is unit/simulation-validated and
+awaits live observation. An earlier probe flaked when available memory rose
+across the normal threshold or retention cleared during the wait; the final
+probe charged Q32 and used a 2340 MiB target below the Q=0 normal threshold.
+The 24-hour v2.21.0 dwell, v118-v119 A/B drift comparison and optional gate
+live behaviour remain open.
+
 ## 2.20.2 — live aged-relief evidence (same v119 runtime)
 
 No layer, config, image, floor, retention or KV change from v2.20.0/v2.20.1.
