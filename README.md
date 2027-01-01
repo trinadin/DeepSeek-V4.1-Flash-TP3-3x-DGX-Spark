@@ -12,7 +12,7 @@ tags:
 
 # DeepSeek-V4.1-Flash on 3× DGX Spark — TP=3, 1M context, stock hardware
 
-**v2.20.0.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
+**v2.20.1.** This recipe runs the full MoonMath 1214 checkpoint on three NVIDIA
 DGX Spark GB10 nodes at **1,048,576 tokens of context and 64 concurrent
 sequences**, with no host surgery: stock 4 KiB pages, stock kernel and driver,
 no swap, THP or MOK changes.
@@ -27,6 +27,29 @@ The rule is empirical: take the best technique available from upstream vLLM
 and the DGX Spark community, and keep only what survives the same gate on
 stock hardware. Every number below comes from a measured run, not from a
 vendor default.
+
+## What 2.20.1 changes
+
+- **Evidence update only; no runtime, config, layer, image or KV change.**
+  The stack and switches are the same v119 deployment as v2.20.0. This patch
+  records the post-release organic observation and updates the validation
+  status:
+  - The stack ran for over **24 hours** on one boot: **230/230 guard probes**
+    healthy, **zero admission timeouts**, zero restarts/OOM and zero
+    guard/memguard kills. One low-memory warning episode reached about
+    **1.58 GiB** `MemAvailable` and recovered without a kill or timeout.
+  - **Backfill is now live-validated:** **256 admissions** under real
+    mixed-size traffic, including 55 logged backfill holds, with zero
+    timeouts. The longest admission hold was about **19 minutes** (within the
+    30-minute limit) while other requests remained active; the retention
+    ledger stayed bounded at 32 MiB and its counters remained conserved.
+  - **Aged relief did not fire** (`relief_admits=0`). It is eligible only for
+    an idle head aged 300 s; the long waits occurred while other work was
+    active. The idle-relief branch remains unit-tested but not yet
+    engine-proven.
+  - The **24-hour organic dwell is complete**. The v118-v119 A/B drift
+    comparison, an engine-level idle-relief probe, the recovery drill and a
+    complete post-recovery nine-chat gate remain open.
 
 ## What 2.20.0 changes
 
@@ -64,9 +87,10 @@ vendor default.
   `wait_count` rose by 3 rather than 2 when only six large charges fit
   concurrently, the same bounded concurrency cost measured for v2.19.0. A
   13 MiB-body request returned 200. The new backfill and aged-relief paths
-  are covered by the unit suite; a controlled mixed-size engine probe and a
-  complete post-recovery nine-chat gate were not run before this release.
-  The 24 h long-dwell/A-B observation remains open.
+  are covered by the unit suite; at the v2.20.0 release a controlled
+  mixed-size engine probe and a complete post-recovery nine-chat gate had not
+  been run, and the 24-hour observation was still open. Post-release results
+  are summarized in What 2.20.1 above.
 
 ## What 2.19.0 changed
 
@@ -522,10 +546,13 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json \
   rather than seven large charges fit concurrently at that baseline. A
   13 MiB-body request returned 200; the 2 s memory-sampler minimum was about
   1.54 GiB. No memguard kill. The backfill/aged-relief counters stayed zero
-  in these uniformly sized tests; their paths are covered by unit tests, and
-  a controlled mixed-size engine probe has not yet been run. The 24 h
-  long-dwell/A-B observation remains open; no complete post-recovery nine-chat
-  gate was run on v2.20.0.
+  in these uniformly sized tests. In post-release mixed-size traffic, backfill
+  admitted 256 requests with zero timeouts while aged relief stayed at zero;
+  the stack then ran over 24 hours without a guard kill or restart, surviving
+  one warning episode at about 1.58 GiB. Backfill's live path is thus proven;
+  the live aged-relief branch, an engine-level idle-head probe, the recovery
+  drill and a complete post-recovery nine-chat gate remain open. The 24-hour
+  organic dwell is complete; a v118-v119 A/B drift comparison is not.
 - The memory layer unit tests: **41 pass** (20 prior queue/trim tests, 13
   retention tests and 8 scheduler tests for backfill order, default
   head-of-line blocking, FIFO among fitting waiters, aged relief only when

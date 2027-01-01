@@ -1,5 +1,44 @@
 # Validation
 
+## 2.20.1 — post-release validation update (same v119 runtime)
+
+No layer, config, image, floor, retention or KV change from v2.20.0; this
+section records the post-release observation of the deployed stack.
+
+**24-hour organic dwell.** The v119 process ran for **24 h 42 min** on one boot
+before the observation at the end of the period. **230 guard probes** over
+24 h 37 min all read the container running and health 200. No guard action,
+memguard kill or host OOM was logged; container restarts remained 0 and
+`OOMKilled` false. Admission `timeout_count` stayed **0** throughout.
+
+**Memory.** Guard-probe `MemAvailable` min/median/mean/max were
+1622/2742.5/2688.5/2985 MiB; true headroom min/median/max were
+884/1894.5/2483 MiB. One warning episode occurred when the probe read
+1622 MiB (below the 2048 MiB warning line, above the 1400 MiB admission floor
+and 1024 MiB kill line); the next probes recovered to 2461 MiB within five
+minutes. The model answered throughout. The lowest `avail` printed by any
+logged held-request check was 1948 MiB. No kill or timeout occurred.
+
+**Admission.** At the end of the observation `/v1/admission` reported
+`backfill_admits=256`, `relief_admits=0`, `wait_count=431`, `timeout_count=0`
+and `longest_wait_ms=1,142,921` (about 19.0 minutes, under the 1800 s limit).
+The boot log contained 228 parsed held-request lines: **55 backfill**,
+**173 fifo**, **0 relief**. Two holds were at least 300 s, one at least 600 s
+and one at least 900 s. The longest was a 1024 MiB-reserve FIFO hold while
+another request was active; aged relief is only eligible when nothing is
+active, so it could not shorten that wait, and the request was admitted
+before the timeout. Backfill admitted smaller requests behind blocked heads
+across reserve sizes from tens to hundreds of MiB; this is the live engine
+evidence for the work-conserving path. The retention ledger stayed at or
+below its 32 MiB cap; at the observation charged 35301.2 MiB equalled current
+32.0 + retired 8554.8 + evicted 26714.4 MiB.
+
+**Status.** Backfill is live-validated. Aged relief did not fire
+(`relief_admits=0`) and remains unit-tested only; an engine-level idle-head
+probe is still wanted. The 24-hour organic dwell is complete. The v118-v119
+A/B drift comparison, recovery drill and a complete post-recovery nine-chat
+gate remain open.
+
 ## 2.20.0 — work-conserving admission with aged-head relief
 
 No source, image, KV, batch, graph, host or trim change. On top of the v2.19.0

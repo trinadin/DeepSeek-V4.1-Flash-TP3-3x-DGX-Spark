@@ -4,6 +4,20 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2026-12 (v2.20.1 — post-release validation update; same v119 runtime)** —
+  no layer, config, image or KV change from v2.20.0. Records a 24-hour-plus
+  organic observation of the deployed stack: 230/230 guard probes healthy,
+  zero admission timeouts, zero restarts/OOM and zero guard/memguard kills;
+  one warning episode reached about1.58 GiB MemAvailable and recovered without
+  a kill. Backfill is live-validated with 256 admissions under real
+  mixed-size traffic (55 logged backfill holds), while aged relief did not
+  fire (`relief_admits=0`; it is eligible only when idle and a head is aged
+  300 s). The longest admission hold was about19 minutes, within the30-minute
+  timeout, while other work remained active; retention stayed bounded at
+  32 MiB and its counters remained conserved. The 24-hour organic dwell is
+  complete; the v118-v119 A/B comparison, an engine-level idle-relief probe,
+  the recovery drill and a complete post-recovery nine-chat gate remain open.
+
 - **2026-12 (v2.20.0 — work-conserving admission with aged-head relief)** —
   only the in-container memory layer, its config switches and tests change;
   source `c39c4777…`, image `spark-ds41f:exp-v116-r1`, floor 1400, retention

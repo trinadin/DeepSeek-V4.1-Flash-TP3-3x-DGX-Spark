@@ -33,7 +33,7 @@ bin/spark --cluster-config config/serving-reference-1m-4k.local.json cluster syn
 `build image --apply` runs the native build on the head; `cluster sync
 --apply` distributes the resulting image and checkout to the two workers. The
 image is named `spark-ds41f:exp-v116-r1`. It is **not** published to a registry;
-there is no pullable digest for 2.20.0. A node's `docker image inspect` ID
+there is no pullable digest for 2.20.1. A node's `docker image inspect` ID
 therefore depends on the node's Docker store: the image IDs can differ between
 nodes even when the content is identical.
 
