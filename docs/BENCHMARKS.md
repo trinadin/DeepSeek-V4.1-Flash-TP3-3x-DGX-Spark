@@ -1,8 +1,8 @@
 # Benchmarks
 
-**Current v2.21.0 numbers are in the README's Performance table.** The
+**Current v2.21.1 numbers are in the README's Performance table.** The
 sections below are the 2.1.0 memory-layer benchmark report kept as history;
-the scoring method and comparisons were not re-run for v2.21.0. The latest
+the scoring method and comparisons were not re-run for v2.21.1. The latest
 speed runs measured c1/c4/c8/c12 about 65 / 225 / 410 / 529 tok/s; the
 high-concurrency cells varied between boots: c16 about 587–648 tok/s (median
 645–648), c32 about 727–830 (median 756–845; the second boot's three reps

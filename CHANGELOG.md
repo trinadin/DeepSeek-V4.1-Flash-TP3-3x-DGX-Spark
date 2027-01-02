@@ -4,6 +4,17 @@ Entries before v2.1.0 name paths from the 1.x tree (`launch/`, `patches/`,
 `cluster.env`, old helper tools); those files are archived at **v1.26.0**
 and in the repository history, not in the current tree.
 
+- **2027-01 (v2.21.1 — README audit; runtime unchanged from v2.21.0)** —
+  documentation only: no layer, config, image, floor, retention or KV change.
+  The public README was reduced from 681 to 291 lines and reordered for a
+  first-time reader: what the recipe is and at-a-glance facts, current release,
+  performance, requirements, quick start, profile/memory, validation, known
+  limits, then documentation. Twenty duplicated release-history sections were
+  removed from the front page; they remain in this changelog. Corrected the
+  quick-start note (`ssh_user` and node addresses are in `config/nodes.json`,
+  not `site.json`) and stated the Q=0 relief-buffer risk and speed variance in
+  the front-facing caveats. Measured results, tests and runtime are unchanged.
+
 - **2027-01 (v2.21.0 — aged-head relief usable with active work; no source/image/floor change)** —
   relief depth `DS41_ADMIT_FLOOR_RELIEF_MIB` 100→185 MiB and
   `DS41_ADMIT_RELIEF_ACTIVE=1`: an aged head may use relief while other
